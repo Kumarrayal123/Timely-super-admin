@@ -2,8 +2,7 @@ import React, { useEffect, useState, useCallback, useMemo } from 'react';
 import { useNavigate } from 'react-router-dom';
 
 const API_BASE_URL = 'http://localhost:6098/api';
-const MONTH_NAMES = ['JAN', 'FEB', 'MAR', 'APR', 'MAY', 'JUN', 'JUL', 'AUG', 'SEP', 'OCT', 'NOV', 'DEC'];
-const PLAN_COLORS = ['#16a34a', '#2563eb', '#7c3aed', '#d97706', '#0891b2', '#db2777'];
+const MONTH_NAMES = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
 
 function formatCurrency(value) {
   const num = Number(value);
@@ -24,6 +23,41 @@ function buildSmoothPath(points) {
   return d;
 }
 
+function isWithinRange(dateValue, rangeKey) {
+  if (rangeKey === 'all') return true;
+  if (!dateValue) return false;
+  const dt = new Date(dateValue);
+  if (Number.isNaN(dt.getTime())) return false;
+  const now = new Date();
+  if (rangeKey === 'year') {
+    return dt.getFullYear() === now.getFullYear();
+  }
+  const days = rangeKey === '7d' ? 7 : 30;
+  const cutoff = now.getTime() - days * 24 * 60 * 60 * 1000;
+  return dt.getTime() >= cutoff;
+}
+
+function buildSeriesGeometry(values, maxVal, width, height, padX = 10, padTop = 10, padBottom = 10) {
+  const innerW = width - padX * 2;
+  const innerH = height - padTop - padBottom;
+  const stepX = innerW / Math.max(1, values.length - 1);
+  const safeMax = Math.max(1, maxVal);
+
+  const points = values.map((val, idx) => ({
+    x: padX + idx * stepX,
+    y: padTop + innerH - (val / safeMax) * innerH,
+    value: val,
+  }));
+
+  const pathD = buildSmoothPath(points);
+  const areaD =
+    points.length > 0
+      ? `${pathD} L ${points[points.length - 1].x} ${padTop + innerH} L ${points[0].x} ${padTop + innerH} Z`
+      : '';
+
+  return { points, pathD, areaD };
+}
+
 function Dashboard() {
   const navigate = useNavigate();
 
@@ -33,10 +67,16 @@ function Dashboard() {
   const [orders, setOrders] = useState([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
+  const [timeRange, setTimeRange] = useState('all'); // all | 7d | 30d | year
 
-  const [bookingChartMode, setBookingChartMode] = useState('byDoctor');
-  const [hoveredMonthIdx, setHoveredMonthIdx] = useState(null);
-  const [hoveredBarIdx, setHoveredBarIdx] = useState(null);
+  // Hover states for interactive section details
+  const [hoveredSection, setHoveredSection] = useState(null);
+  const [hoveredOnboardingItem, setHoveredOnboardingItem] = useState(null);
+  const [hoveredActivityIdx, setHoveredActivityIdx] = useState(null);
+  const [hoveredPlatformItem, setHoveredPlatformItem] = useState(null);
+  const [hoveredDoctor, setHoveredDoctor] = useState(null);
+  const [hoveredSalesIdx, setHoveredSalesIdx] = useState(null);
+  const [hoveredEarningItem, setHoveredEarningItem] = useState(null);
 
   const fetchDashboardData = useCallback(async () => {
     setLoading(true);
@@ -75,20 +115,31 @@ function Dashboard() {
     fetchDashboardData();
   }, [fetchDashboardData]);
 
-  // KPI Metrics
-  const approvedClients = clients.filter((c) => c.status === 'approved').length;
-  const pendingClients = clients.filter((c) => c.status === 'pending').length;
-  const onboardedClients = clients.filter((c) => c.isOnboarded).length;
+  // Filtered datasets by selected time range
+  const scopedClients = useMemo(
+    () => clients.filter((c) => isWithinRange(c.createdAt, timeRange)),
+    [clients, timeRange]
+  );
+  const scopedBookings = useMemo(
+    () => bookings.filter((b) => isWithinRange(b.createdAt || b.appointmentDate, timeRange)),
+    [bookings, timeRange]
+  );
+  const scopedOrders = useMemo(
+    () => orders.filter((o) => isWithinRange(o.createdAt, timeRange)),
+    [orders, timeRange]
+  );
+
+  // Core KPIs
+  const approvedClients = scopedClients.filter((c) => c.status === 'approved').length;
+  const pendingClients = scopedClients.filter((c) => c.status === 'pending').length;
+  const onboardedClients = scopedClients.filter((c) => Boolean(c.isOnboarded)).length;
   const activeDoctors = doctors.filter((d) => (d.status || 'active') === 'active').length;
 
   const paidOrders = useMemo(
-    () => orders.filter((o) => (o.paymentStatus || '').toLowerCase() === 'paid'),
-    [orders]
+    () => scopedOrders.filter((o) => (o.paymentStatus || '').toLowerCase() === 'paid'),
+    [scopedOrders]
   );
-  const failedOrPendingOrders = orders.filter(
-    (o) => (o.paymentStatus || 'pending').toLowerCase() !== 'paid'
-  ).length;
-  const activeSubscriptions = orders.filter(
+  const activeSubscriptions = scopedOrders.filter(
     (o) => (o.status || '').toLowerCase() === 'active'
   ).length;
 
@@ -96,171 +147,223 @@ function Dashboard() {
     () => paidOrders.reduce((sum, o) => sum + (Number(o.pricing?.totalAmount) || 0), 0),
     [paidOrders]
   );
-
   const bookingRevenue = useMemo(
-    () => bookings.reduce((sum, b) => sum + (Number(b.amountPaid) || 0), 0),
-    [bookings]
+    () => scopedBookings.reduce((sum, b) => sum + (Number(b.amountPaid) || 0), 0),
+    [scopedBookings]
   );
+  const totalRevenue = planRevenue + bookingRevenue;
 
-  const paidBookingsCount = bookings.filter(
+  const paidBookingsCount = scopedBookings.filter(
     (b) => (b.paymentStatus || '').toLowerCase() === 'paid'
   ).length;
 
-  // Monthly Revenue Over Time (12 months of current year, combining plan purchases + bookings)
-  const monthlyRevenue = useMemo(() => {
-    const currentYear = new Date().getFullYear();
-    const totals = Array(12).fill(0);
+  const onboardingScore =
+    scopedClients.length > 0
+      ? Math.round((onboardedClients / scopedClients.length) * 100)
+      : 0;
 
-    for (const order of paidOrders) {
-      const dt = new Date(order.createdAt);
+  const collectionRate =
+    scopedBookings.length > 0
+      ? Math.round((paidBookingsCount / scopedBookings.length) * 100)
+      : 0;
+
+  // Ring progress SVG
+  const ringRadius = 50;
+  const ringCircumference = 2 * Math.PI * ringRadius;
+  const ringDashOffset =
+    ringCircumference - (Math.min(100, Math.max(0, onboardingScore)) / 100) * ringCircumference;
+
+  // Monthly multi-series data (last 7 months or current year Jan-Dec)
+  const monthlySeries = useMemo(() => {
+    const currentYear = new Date().getFullYear();
+    const planRevByMo = Array(12).fill(0);
+    const bookRevByMo = Array(12).fill(0);
+    const totalRevByMo = Array(12).fill(0);
+    const bookCountByMo = Array(12).fill(0);
+    const paidOrderCountByMo = Array(12).fill(0);
+    const pendingOrderCountByMo = Array(12).fill(0);
+
+    for (const o of orders) {
+      const dt = new Date(o.createdAt);
       if (!Number.isNaN(dt.getTime()) && dt.getFullYear() === currentYear) {
-        totals[dt.getMonth()] += Number(order.pricing?.totalAmount) || 0;
+        const m = dt.getMonth();
+        const isPaid = (o.paymentStatus || '').toLowerCase() === 'paid';
+        if (isPaid) {
+          const amt = Number(o.pricing?.totalAmount) || 0;
+          planRevByMo[m] += amt;
+          totalRevByMo[m] += amt;
+          paidOrderCountByMo[m] += 1;
+        } else {
+          pendingOrderCountByMo[m] += 1;
+        }
       }
     }
 
     for (const b of bookings) {
       const dt = new Date(b.createdAt || b.appointmentDate);
       if (!Number.isNaN(dt.getTime()) && dt.getFullYear() === currentYear) {
-        totals[dt.getMonth()] += Number(b.amountPaid) || 0;
+        const m = dt.getMonth();
+        const amt = Number(b.amountPaid) || 0;
+        bookRevByMo[m] += amt;
+        totalRevByMo[m] += amt;
+        bookCountByMo[m] += 1;
       }
     }
 
-    return MONTH_NAMES.map((label, idx) => ({
-      label,
-      value: totals[idx],
-    }));
-  }, [paidOrders, bookings]);
-
-  // Revenue by Plan (Donut chart)
-  const planBreakdown = useMemo(() => {
-    const map = new Map();
-    for (const order of paidOrders) {
-      const name = order.planName || order.planId || 'Other';
-      map.set(name, (map.get(name) || 0) + (Number(order.pricing?.totalAmount) || 0));
-    }
-    const entries = Array.from(map.entries()).map(([name, value], idx) => ({
-      name,
-      value,
-      color: PLAN_COLORS[idx % PLAN_COLORS.length],
-    }));
-    const total = entries.reduce((sum, e) => sum + e.value, 0);
-    return { entries, total };
-  }, [paidOrders]);
-
-  // Doctor Bookings Bar Chart Data
-  const doctorBookingsData = useMemo(() => {
-    if (bookingChartMode === 'byMonth') {
-      const currentYear = new Date().getFullYear();
-      const counts = Array(12).fill(0);
-      for (const b of bookings) {
-        const dt = new Date(b.appointmentDate || b.createdAt);
-        if (!Number.isNaN(dt.getTime()) && dt.getFullYear() === currentYear) {
-          counts[dt.getMonth()] += 1;
-        }
-      }
-      return MONTH_NAMES.map((label, idx) => ({
-        label,
-        subLabel: `${label} ${currentYear}`,
-        count: counts[idx],
-      }));
+    // Use a 7-month rolling window ending at current month for crisp readability
+    const currentMo = new Date().getMonth();
+    const startMo = Math.max(0, currentMo - 6);
+    const indices = [];
+    for (let i = startMo; i <= Math.max(6, currentMo); i++) {
+      indices.push(i);
     }
 
-    // Group by doctor
+    return {
+      labels: indices.map((i) => MONTH_NAMES[i]),
+      planRev: indices.map((i) => planRevByMo[i]),
+      bookRev: indices.map((i) => bookRevByMo[i]),
+      totalRev: indices.map((i) => totalRevByMo[i]),
+      bookCounts: indices.map((i) => bookCountByMo[i]),
+      paidOrderCounts: indices.map((i) => paidOrderCountByMo[i]),
+      pendingOrderCounts: indices.map((i) => pendingOrderCountByMo[i]),
+    };
+  }, [orders, bookings]);
+
+  // Activity Trends (Events-style area chart)
+  const activityChart = useMemo(() => {
+    const w = 260;
+    const h = 110;
+    const maxVal = Math.max(
+      1,
+      ...monthlySeries.bookCounts,
+      ...monthlySeries.paidOrderCounts,
+      ...monthlySeries.pendingOrderCounts
+    );
+    return {
+      w,
+      h,
+      bookings: buildSeriesGeometry(monthlySeries.bookCounts, maxVal, w, h, 8, 10, 6),
+      paidOrders: buildSeriesGeometry(monthlySeries.paidOrderCounts, maxVal, w, h, 8, 10, 6),
+      pending: buildSeriesGeometry(monthlySeries.pendingOrderCounts, maxVal, w, h, 8, 10, 6),
+    };
+  }, [monthlySeries]);
+
+  // Revenue Analytics (Sales Analytics multi-line chart)
+  const salesChart = useMemo(() => {
+    const w = 480;
+    const h = 175;
+    const maxVal = Math.max(
+      100,
+      ...monthlySeries.totalRev,
+      ...monthlySeries.planRev,
+      ...monthlySeries.bookRev
+    );
+    return {
+      w,
+      h,
+      total: buildSeriesGeometry(monthlySeries.totalRev, maxVal, w, h, 22, 14, 28),
+      plan: buildSeriesGeometry(monthlySeries.planRev, maxVal, w, h, 22, 14, 28),
+      booking: buildSeriesGeometry(monthlySeries.bookRev, maxVal, w, h, 22, 14, 28),
+    };
+  }, [monthlySeries]);
+
+  // Top Doctors Ranked List (Left Bottom Card)
+  const topDoctors = useMemo(() => {
     const map = new Map();
-    for (const b of bookings) {
+    for (const b of scopedBookings) {
       const name = b.slotDetails?.doctorName || b.doctorName || 'Unassigned';
       const id = b.slotDetails?.doctorId || name;
       if (!map.has(id)) {
-        map.set(id, {
-          id,
-          label: name.length > 14 ? `${name.slice(0, 13)}…` : name,
-          subLabel: name,
-          count: 0,
-        });
+        map.set(id, { id, name, count: 0, revenue: 0 });
       }
-      map.get(id).count += 1;
+      const entry = map.get(id);
+      entry.count += 1;
+      entry.revenue += Number(b.amountPaid) || 0;
     }
-
     return Array.from(map.values())
       .sort((a, b) => b.count - a.count)
-      .slice(0, 8);
-  }, [bookings, bookingChartMode]);
+      .slice(0, 7);
+  }, [scopedBookings]);
 
-  // Line Chart SVG geometry
-  const lineChart = useMemo(() => {
-    const width = 640;
-    const height = 220;
-    const padLeft = 56;
-    const padRight = 18;
-    const padTop = 16;
-    const padBottom = 30;
-    const innerW = width - padLeft - padRight;
-    const innerH = height - padTop - padBottom;
+  const maxMiniBar = Math.max(1, ...monthlySeries.bookCounts);
 
-    const maxVal = Math.max(100, ...monthlyRevenue.map((m) => m.value));
-    const stepX = innerW / Math.max(1, monthlyRevenue.length - 1);
-
-    const points = monthlyRevenue.map((m, idx) => ({
-      x: padLeft + idx * stepX,
-      y: padTop + innerH - (m.value / maxVal) * innerH,
-      label: m.label,
-      value: m.value,
-    }));
-
-    const pathD = buildSmoothPath(points);
-    const areaD =
-      points.length > 0
-        ? `${pathD} L ${points[points.length - 1].x} ${padTop + innerH} L ${points[0].x} ${padTop + innerH} Z`
-        : '';
-
-    const yTicks = [0, 0.25, 0.5, 0.75, 1].map((ratio) => ({
-      y: padTop + innerH - ratio * innerH,
-      val: Math.round(maxVal * ratio),
-    }));
-
-    return { width, height, padLeft, padBottom, padTop, innerH, points, pathD, areaD, yTicks };
-  }, [monthlyRevenue]);
-
-  // Donut Chart SVG geometry
-  const donutSegments = useMemo(() => {
-    const radius = 58;
-    const circumference = 2 * Math.PI * radius;
-    if (planBreakdown.total <= 0) return [];
-    let offset = 0;
-    return planBreakdown.entries.map((entry) => {
-      const fraction = entry.value / planBreakdown.total;
-      const dash = fraction * circumference;
-      const seg = {
-        ...entry,
-        dashArray: `${Math.max(0, dash - 3)} ${circumference}`,
-        dashOffset: -offset,
-      };
-      offset += dash;
-      return seg;
-    });
-  }, [planBreakdown]);
-
-  const maxBarCount = Math.max(1, ...doctorBookingsData.map((d) => d.count));
+  const handleExportSummary = () => {
+    const rows = [
+      ['Metric', 'Value'],
+      ['Time Range', timeRange],
+      ['Total Clients', scopedClients.length],
+      ['Approved Clients', approvedClients],
+      ['Onboarded Clients', onboardedClients],
+      ['Pending Clients', pendingClients],
+      ['Active Doctors', activeDoctors],
+      ['Total Doctors', doctors.length],
+      ['Total Bookings', scopedBookings.length],
+      ['Paid Bookings', paidBookingsCount],
+      ['Plan Revenue', planRevenue],
+      ['Booking Revenue', bookingRevenue],
+      ['Total Revenue', totalRevenue],
+      ['Active Subscriptions', activeSubscriptions],
+    ];
+    const csv = rows.map((r) => r.join(',')).join('\n');
+    const blob = new Blob([csv], { type: 'text/csv;charset=utf-8;' });
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement('a');
+    link.href = url;
+    link.setAttribute('download', `dashboard-summary-${new Date().toISOString().slice(0, 10)}.csv`);
+    document.body.appendChild(link);
+    link.click();
+    document.body.removeChild(link);
+    URL.revokeObjectURL(url);
+  };
 
   return (
     <div className="page-container">
-      <div className="page-header">
+      {/* Top Header Bar */}
+      <div className="clients-topbar">
         <div>
-          <h1 className="page-title">Overview</h1>
-          <p className="page-subtitle">Your command center — key metrics at a glance.</p>
+          <h1 className="clients-title">
+            Overview <span className="clients-title-accent">Dashboard</span>
+          </h1>
+          <p className="page-subtitle" style={{ marginTop: '4px' }}>
+            Live platform summary — clients, doctors, bookings &amp; revenue.
+          </p>
         </div>
-        <div className="header-actions">
+
+        <div className="clients-toolbar-controls">
+          <select
+            className="clients-control-select"
+            value={timeRange}
+            onChange={(e) => setTimeRange(e.target.value)}
+            aria-label="Filter dashboard time range"
+          >
+            <option value="all">All Time</option>
+            <option value="7d">Last 7 days</option>
+            <option value="30d">Last 30 days</option>
+            <option value="year">This Year</option>
+          </select>
+
           <button
             type="button"
-            className="btn btn-secondary"
+            className="clients-icon-btn"
+            onClick={handleExportSummary}
+            disabled={loading}
+          >
+            Export
+          </button>
+
+          <button
+            type="button"
+            className="clients-icon-btn"
             onClick={fetchDashboardData}
             disabled={loading}
           >
             {loading ? 'Refreshing...' : 'Refresh'}
           </button>
+
           <button
             type="button"
-            className="btn btn-primary"
+            className="clients-export-btn"
+            style={{ background: '#26204a', boxShadow: '0 1px 2px rgba(38, 32, 74, 0.25)' }}
             onClick={() => navigate('/clients')}
           >
             Manage Clients
@@ -277,308 +380,743 @@ function Dashboard() {
         </div>
       )}
 
-      {/* 8 KPI Cards (2 rows x 4 columns) */}
-      <div className="kpi-grid-8">
-        <div className="kpi-card clickable-card" onClick={() => navigate('/clients')}>
-          <div className="kpi-top">
-            <span className="kpi-label">TOTAL CLIENTS</span>
-            <span className="kpi-icon">🏢</span>
+      {/* Row 1: 3-Column Bento Grid */}
+      <div className="dash-bento-top">
+        {/* Card 1: Client Onboarding Ring + Breakdown */}
+        <div
+          className="dash-card"
+          onMouseEnter={() => setHoveredSection('onboarding')}
+          onMouseLeave={() => {
+            setHoveredSection(null);
+            setHoveredOnboardingItem(null);
+          }}
+        >
+          <div className="dash-card-header">
+            <h2 className="dash-card-title">Client Onboarding</h2>
+            <button type="button" className="btn-link" onClick={() => navigate('/clients')}>
+              View All →
+            </button>
           </div>
-          <div className="kpi-value">{loading ? '—' : clients.length}</div>
-          <div className="kpi-delta text-success">
-            {approvedClients} approved • {onboardedClients} onboarded
+
+          <div className="dash-score-layout">
+            <div
+              className="dash-ring-wrap"
+              onMouseEnter={() =>
+                setHoveredOnboardingItem(
+                  `${onboardedClients} of ${scopedClients.length} clients onboarded (${onboardingScore}%)`
+                )
+              }
+              onMouseLeave={() => setHoveredOnboardingItem(null)}
+              style={{ cursor: 'pointer' }}
+            >
+              <svg viewBox="0 0 126 126" width="126" height="126" aria-label="Onboarding score">
+                <circle
+                  cx="63"
+                  cy="63"
+                  r={ringRadius}
+                  fill="none"
+                  stroke="#e2e8f0"
+                  strokeWidth="12"
+                />
+                <circle
+                  cx="63"
+                  cy="63"
+                  r={ringRadius}
+                  fill="none"
+                  stroke="#26204a"
+                  strokeWidth="12"
+                  strokeLinecap="round"
+                  strokeDasharray={ringCircumference}
+                  strokeDashoffset={loading ? ringCircumference : ringDashOffset}
+                  transform="rotate(-90 63 63)"
+                />
+              </svg>
+              <div className="dash-ring-center">
+                <span className="dash-ring-sub">Score</span>
+                <span className="dash-ring-pct">{loading ? '—' : `${onboardingScore}%`}</span>
+              </div>
+            </div>
+
+            <div className="dash-channel-list">
+              <div
+                className="dash-channel-row"
+                onMouseEnter={() =>
+                  setHoveredOnboardingItem(
+                    `Total Clients: ${scopedClients.length} (${approvedClients} approved, ${pendingClients} pending)`
+                  )
+                }
+                onMouseLeave={() => setHoveredOnboardingItem(null)}
+                onClick={() => navigate('/clients')}
+              >
+                <span className="dash-channel-left">
+                  <span className="dash-dot-outline" style={{ borderColor: '#26204a' }} />
+                  Total Clients
+                </span>
+                <span className="dash-channel-val">{loading ? '—' : scopedClients.length}</span>
+              </div>
+              <div
+                className="dash-channel-row"
+                onMouseEnter={() =>
+                  setHoveredOnboardingItem(
+                    `Approved: ${approvedClients} of ${scopedClients.length} (${
+                      scopedClients.length ? Math.round((approvedClients / scopedClients.length) * 100) : 0
+                    }%)`
+                  )
+                }
+                onMouseLeave={() => setHoveredOnboardingItem(null)}
+                onClick={() => navigate('/clients')}
+              >
+                <span className="dash-channel-left">
+                  <span className="dash-dot-outline" style={{ borderColor: '#16a34a' }} />
+                  Approved
+                </span>
+                <span className="dash-channel-val">{loading ? '—' : approvedClients}</span>
+              </div>
+              <div
+                className="dash-channel-row"
+                onMouseEnter={() =>
+                  setHoveredOnboardingItem(
+                    `Onboarded: ${onboardedClients} live • ${Math.max(0, scopedClients.length - onboardedClients)} remaining`
+                  )
+                }
+                onMouseLeave={() => setHoveredOnboardingItem(null)}
+                onClick={() => navigate('/clients')}
+              >
+                <span className="dash-channel-left">
+                  <span className="dash-dot-outline" style={{ borderColor: '#26204a' }} />
+                  Onboarded
+                </span>
+                <span className="dash-channel-val">{loading ? '—' : onboardedClients}</span>
+              </div>
+              <div
+                className="dash-channel-row"
+                onMouseEnter={() =>
+                  setHoveredOnboardingItem(`Pending Approval: ${pendingClients} client(s) awaiting review`)
+                }
+                onMouseLeave={() => setHoveredOnboardingItem(null)}
+                onClick={() => navigate('/clients')}
+              >
+                <span className="dash-channel-left">
+                  <span className="dash-dot-outline" style={{ borderColor: '#d97706' }} />
+                  Pending
+                </span>
+                <span className="dash-channel-val">{loading ? '—' : pendingClients}</span>
+              </div>
+              <div
+                className="dash-channel-row"
+                onMouseEnter={() =>
+                  setHoveredOnboardingItem(`Active Subscriptions: ${activeSubscriptions} out of ${scopedOrders.length} orders`)
+                }
+                onMouseLeave={() => setHoveredOnboardingItem(null)}
+                onClick={() => navigate('/subscription')}
+              >
+                <span className="dash-channel-left">
+                  <span className="dash-dot-outline" style={{ borderColor: '#0891b2' }} />
+                  Active Plans
+                </span>
+                <span className="dash-channel-val">{loading ? '—' : activeSubscriptions}</span>
+              </div>
+            </div>
           </div>
+
+          {(hoveredSection === 'onboarding' || hoveredOnboardingItem) && (
+            <div className="dash-hover-detail">
+              <span>
+                {hoveredOnboardingItem ||
+                  `${onboardedClients} of ${scopedClients.length} clients onboarded • ${pendingClients} pending`}
+              </span>
+            </div>
+          )}
         </div>
 
-        <div className="kpi-card clickable-card" onClick={() => navigate('/clients')}>
-          <div className="kpi-top">
-            <span className="kpi-label">PENDING CLIENTS</span>
-            <span className="kpi-icon">👥</span>
+        {/* Card 2: Activity Trends (Layered Area Sparkline) */}
+        <div
+          className="dash-card"
+          onMouseEnter={() => setHoveredSection('activity')}
+          onMouseLeave={() => {
+            setHoveredSection(null);
+            setHoveredActivityIdx(null);
+          }}
+        >
+          <div className="dash-card-header">
+            <h2 className="dash-card-title">Activity Trends</h2>
+            {hoveredActivityIdx !== null && (
+              <span className="clients-pill blue">{monthlySeries.labels[hoveredActivityIdx]}</span>
+            )}
           </div>
-          <div className="kpi-value">{loading ? '—' : pendingClients}</div>
-          <div className="kpi-delta text-warning">Awaiting approval</div>
-        </div>
 
-        <div className="kpi-card clickable-card" onClick={() => navigate('/plans')}>
-          <div className="kpi-top">
-            <span className="kpi-label">PLAN REVENUE</span>
-            <span className="kpi-icon">💳</span>
+          <div className="dash-events-legend">
+            <span style={{ color: '#26204a' }}>Bookings</span>
+            <span style={{ color: '#ec4899' }}>Paid Orders</span>
+            <span style={{ color: '#f97316' }}>Pending</span>
           </div>
-          <div className="kpi-value">{loading ? '—' : formatCurrency(planRevenue)}</div>
-          <div className="kpi-delta text-success">{paidOrders.length} paid purchases</div>
-        </div>
 
-        <div className="kpi-card clickable-card" onClick={() => navigate('/doctors')}>
-          <div className="kpi-top">
-            <span className="kpi-label">ACTIVE DOCTORS</span>
-            <span className="kpi-icon">🩺</span>
-          </div>
-          <div className="kpi-value">{loading ? '—' : activeDoctors}</div>
-          <div className="kpi-delta text-info">{doctors.length} total registered</div>
-        </div>
-
-        <div className="kpi-card clickable-card" onClick={() => navigate('/bookings')}>
-          <div className="kpi-top">
-            <span className="kpi-label">DOCTOR BOOKINGS</span>
-            <span className="kpi-icon">📅</span>
-          </div>
-          <div className="kpi-value">{loading ? '—' : bookings.length}</div>
-          <div className="kpi-delta text-success">{paidBookingsCount} paid appointments</div>
-        </div>
-
-        <div className="kpi-card clickable-card" onClick={() => navigate('/bookings')}>
-          <div className="kpi-top">
-            <span className="kpi-label">BOOKING REVENUE</span>
-            <span className="kpi-icon">₹</span>
-          </div>
-          <div className="kpi-value">{loading ? '—' : formatCurrency(bookingRevenue)}</div>
-          <div className="kpi-delta text-success">Collected from appointments</div>
-        </div>
-
-        <div className="kpi-card clickable-card" onClick={() => navigate('/plans')}>
-          <div className="kpi-top">
-            <span className="kpi-label">PENDING / FAILED ORDERS</span>
-            <span className="kpi-icon">⚠️</span>
-          </div>
-          <div className="kpi-value">{loading ? '—' : failedOrPendingOrders}</div>
-          <div className="kpi-delta text-warning">Plan checkout orders</div>
-        </div>
-
-        <div className="kpi-card clickable-card" onClick={() => navigate('/plans')}>
-          <div className="kpi-top">
-            <span className="kpi-label">ACTIVE SUBSCRIPTIONS</span>
-            <span className="kpi-icon">📈</span>
-          </div>
-          <div className="kpi-value">{loading ? '—' : activeSubscriptions}</div>
-          <div className="kpi-delta text-success">Active client plans</div>
-        </div>
-      </div>
-
-      {/* Middle Analytics Row: Revenue Over Time + Revenue by Plan */}
-      <div className="analytics-row">
-        <div className="card analytics-card">
-          <div className="card-header">
-            <h2 className="card-title">Revenue Over Time ({new Date().getFullYear()})</h2>
-            <span className="secondary-cell">Plan purchases + booking collections</span>
-          </div>
-          <div className="chart-body">
+          <div style={{ flex: 1, display: 'flex', alignItems: 'flex-end' }}>
             {loading ? (
-              <div className="empty-state">Loading revenue chart...</div>
+              <div className="empty-state" style={{ padding: '20px' }}>Loading trends...</div>
             ) : (
-              <div className="svg-chart-wrap">
-                <svg
-                  viewBox={`0 0 ${lineChart.width} ${lineChart.height}`}
-                  className="line-chart-svg"
-                  role="img"
-                  aria-label="Revenue Over Time line chart"
-                >
-                  <defs>
-                    <linearGradient id="revAreaGrad" x1="0" y1="0" x2="0" y2="1">
-                      <stop offset="0%" stopColor="#2563eb" stopOpacity="0.18" />
-                      <stop offset="100%" stopColor="#2563eb" stopOpacity="0" />
-                    </linearGradient>
-                  </defs>
+              <svg
+                viewBox={`0 0 ${activityChart.w} ${activityChart.h}`}
+                style={{ width: '100%', height: 'auto' }}
+                role="img"
+                aria-label="Activity trends chart"
+              >
+                <defs>
+                  <linearGradient id="actBlue" x1="0" y1="0" x2="0" y2="1">
+                    <stop offset="0%" stopColor="#26204a" stopOpacity="0.22" />
+                    <stop offset="100%" stopColor="#26204a" stopOpacity="0.02" />
+                  </linearGradient>
+                  <linearGradient id="actPink" x1="0" y1="0" x2="0" y2="1">
+                    <stop offset="0%" stopColor="#ec4899" stopOpacity="0.22" />
+                    <stop offset="100%" stopColor="#ec4899" stopOpacity="0.02" />
+                  </linearGradient>
+                  <linearGradient id="actAmber" x1="0" y1="0" x2="0" y2="1">
+                    <stop offset="0%" stopColor="#f97316" stopOpacity="0.2" />
+                    <stop offset="100%" stopColor="#f97316" stopOpacity="0.02" />
+                  </linearGradient>
+                </defs>
 
-                  {lineChart.yTicks.map((tick, i) => (
-                    <g key={i}>
-                      <line
-                        x1={lineChart.padLeft}
-                        y1={tick.y}
-                        x2={lineChart.width - 18}
-                        y2={tick.y}
-                        stroke="#e2e8f0"
-                        strokeDasharray="3 3"
-                      />
-                      <text
-                        x={lineChart.padLeft - 8}
-                        y={tick.y + 4}
-                        textAnchor="end"
-                        className="chart-axis-text"
-                      >
-                        {tick.val >= 1000 ? `₹${Math.round(tick.val / 1000)}k` : `₹${tick.val}`}
-                      </text>
-                    </g>
-                  ))}
+                {activityChart.bookings.areaD && (
+                  <path d={activityChart.bookings.areaD} fill="url(#actBlue)" />
+                )}
+                {activityChart.bookings.pathD && (
+                  <path d={activityChart.bookings.pathD} fill="none" stroke="#26204a" strokeWidth="1.8" />
+                )}
 
-                  {lineChart.areaD && <path d={lineChart.areaD} fill="url(#revAreaGrad)" />}
-                  {lineChart.pathD && (
-                    <path
-                      d={lineChart.pathD}
-                      fill="none"
-                      stroke="#2563eb"
-                      strokeWidth="2.5"
-                      strokeLinecap="round"
-                    />
-                  )}
+                {activityChart.paidOrders.areaD && (
+                  <path d={activityChart.paidOrders.areaD} fill="url(#actPink)" />
+                )}
+                {activityChart.paidOrders.pathD && (
+                  <path d={activityChart.paidOrders.pathD} fill="none" stroke="#ec4899" strokeWidth="1.8" />
+                )}
 
-                  {lineChart.points.map((pt, idx) => (
+                {activityChart.pending.areaD && (
+                  <path d={activityChart.pending.areaD} fill="url(#actAmber)" />
+                )}
+                {activityChart.pending.pathD && (
+                  <path d={activityChart.pending.pathD} fill="none" stroke="#f97316" strokeWidth="1.8" />
+                )}
+
+                {hoveredActivityIdx !== null && activityChart.bookings.points[hoveredActivityIdx] && (
+                  <line
+                    x1={activityChart.bookings.points[hoveredActivityIdx].x}
+                    y1={6}
+                    x2={activityChart.bookings.points[hoveredActivityIdx].x}
+                    y2={activityChart.h - 4}
+                    stroke="#94a3b8"
+                    strokeDasharray="3 3"
+                  />
+                )}
+
+                {activityChart.bookings.points.map((pt, idx) => {
+                  const colW = activityChart.w / Math.max(1, activityChart.bookings.points.length);
+                  return (
                     <g
-                      key={pt.label}
-                      onMouseEnter={() => setHoveredMonthIdx(idx)}
-                      onMouseLeave={() => setHoveredMonthIdx(null)}
+                      key={monthlySeries.labels[idx]}
+                      onMouseEnter={() => setHoveredActivityIdx(idx)}
                       style={{ cursor: 'pointer' }}
                     >
-                      <text
-                        x={pt.x}
-                        y={lineChart.height - 8}
-                        textAnchor="middle"
-                        className="chart-axis-text"
-                      >
-                        {pt.label}
-                      </text>
-                      <circle
-                        cx={pt.x}
-                        cy={pt.y}
-                        r={hoveredMonthIdx === idx ? 5 : 3}
-                        fill={hoveredMonthIdx === idx ? '#1d4ed8' : '#2563eb'}
-                        stroke="#ffffff"
-                        strokeWidth="1.5"
+                      <rect
+                        x={pt.x - colW / 2}
+                        y={0}
+                        width={colW}
+                        height={activityChart.h}
+                        fill="transparent"
                       />
+                      {hoveredActivityIdx === idx && (
+                        <>
+                          <circle cx={pt.x} cy={pt.y} r="3.5" fill="#26204a" stroke="#fff" strokeWidth="1.2" />
+                          <circle
+                            cx={activityChart.paidOrders.points[idx].x}
+                            cy={activityChart.paidOrders.points[idx].y}
+                            r="3.5"
+                            fill="#ec4899"
+                            stroke="#fff"
+                            strokeWidth="1.2"
+                          />
+                          <circle
+                            cx={activityChart.pending.points[idx].x}
+                            cy={activityChart.pending.points[idx].y}
+                            r="3.5"
+                            fill="#f97316"
+                            stroke="#fff"
+                            strokeWidth="1.2"
+                          />
+                        </>
+                      )}
                     </g>
-                  ))}
-                </svg>
-
-                {hoveredMonthIdx !== null && lineChart.points[hoveredMonthIdx] && (
-                  <div className="chart-tooltip-bar">
-                    <strong>{lineChart.points[hoveredMonthIdx].label}:</strong>{' '}
-                    {formatCurrency(lineChart.points[hoveredMonthIdx].value)}
-                  </div>
-                )}
-              </div>
+                  );
+                })}
+              </svg>
             )}
           </div>
+
+          {(hoveredSection === 'activity' || hoveredActivityIdx !== null) && (
+            <div className="dash-hover-detail">
+              {hoveredActivityIdx !== null ? (
+                <>
+                  <strong>{monthlySeries.labels[hoveredActivityIdx]}:</strong>
+                  <span style={{ color: '#26204a', fontWeight: 600 }}>
+                    {monthlySeries.bookCounts[hoveredActivityIdx]} Bookings
+                  </span>
+                  <span style={{ color: '#ec4899', fontWeight: 600 }}>
+                    {monthlySeries.paidOrderCounts[hoveredActivityIdx]} Paid
+                  </span>
+                  <span style={{ color: '#f97316', fontWeight: 600 }}>
+                    {monthlySeries.pendingOrderCounts[hoveredActivityIdx]} Pending
+                  </span>
+                </>
+              ) : (
+                <span>Hover chart to inspect monthly bookings &amp; orders</span>
+              )}
+            </div>
+          )}
         </div>
 
-        <div className="card analytics-card">
-          <div className="card-header">
-            <h2 className="card-title">Revenue by Plan</h2>
-            <button type="button" className="btn-link" onClick={() => navigate('/plans')}>
-              Details →
+        {/* Card 3: Platform Stats (Key-Value + Progress Bar) */}
+        <div
+          className="dash-card"
+          onMouseEnter={() => setHoveredSection('platform')}
+          onMouseLeave={() => {
+            setHoveredSection(null);
+            setHoveredPlatformItem(null);
+          }}
+        >
+          <div className="dash-card-header">
+            <h2 className="dash-card-title">Platform Stats</h2>
+            <button type="button" className="btn-link" onClick={() => navigate('/doctors')}>
+              Doctors →
             </button>
           </div>
-          <div className="donut-body">
-            {loading ? (
-              <div className="empty-state">Loading plan analytics...</div>
-            ) : planBreakdown.entries.length === 0 ? (
-              <div className="empty-state">No paid plan purchases yet.</div>
-            ) : (
-              <>
-                <div className="donut-wrap">
-                  <svg viewBox="0 0 160 160" className="donut-svg" aria-label="Revenue by plan">
-                    <circle
-                      cx="80"
-                      cy="80"
-                      r="58"
-                      fill="none"
-                      stroke="#e2e8f0"
-                      strokeWidth="22"
-                    />
-                    {donutSegments.map((seg) => (
-                      <circle
-                        key={seg.name}
-                        cx="80"
-                        cy="80"
-                        r="58"
-                        fill="none"
-                        stroke={seg.color}
-                        strokeWidth="22"
-                        strokeDasharray={seg.dashArray}
-                        strokeDashoffset={seg.dashOffset}
-                        transform="rotate(-90 80 80)"
-                      />
-                    ))}
-                  </svg>
-                </div>
-                <div className="donut-legend">
-                  {planBreakdown.entries.map((entry) => (
-                    <div key={entry.name} className="legend-item">
-                      <span className="legend-dot" style={{ backgroundColor: entry.color }} />
-                      <span className="legend-name">{entry.name}</span>
-                      <span className="legend-val">{formatCurrency(entry.value)}</span>
-                    </div>
-                  ))}
-                </div>
-              </>
-            )}
+
+          <div className="dash-kv-list">
+            <div
+              className="dash-kv-row"
+              onMouseEnter={() =>
+                setHoveredPlatformItem(
+                  `${activeDoctors} active doctors • ${Math.max(0, doctors.length - activeDoctors)} inactive`
+                )
+              }
+              onMouseLeave={() => setHoveredPlatformItem(null)}
+              onClick={() => navigate('/doctors')}
+            >
+              <span className="dash-kv-label">Active Doctors</span>
+              <span className="dash-kv-val">
+                {loading ? '—' : `${activeDoctors} / ${doctors.length}`}
+              </span>
+            </div>
+            <div
+              className="dash-kv-row"
+              onMouseEnter={() =>
+                setHoveredPlatformItem(
+                  `${scopedBookings.length} total bookings (${paidBookingsCount} paid, ${
+                    scopedBookings.length - paidBookingsCount
+                  } pending)`
+                )
+              }
+              onMouseLeave={() => setHoveredPlatformItem(null)}
+              onClick={() => navigate('/bookings')}
+            >
+              <span className="dash-kv-label">Total Bookings</span>
+              <span className="dash-kv-val">{loading ? '—' : scopedBookings.length}</span>
+            </div>
+            <div
+              className="dash-kv-row"
+              onMouseEnter={() =>
+                setHoveredPlatformItem(
+                  `Collected ${formatCurrency(bookingRevenue)} from ${paidBookingsCount} paid appointments`
+                )
+              }
+              onMouseLeave={() => setHoveredPlatformItem(null)}
+              onClick={() => navigate('/bookings')}
+            >
+              <span className="dash-kv-label">Paid Appointments</span>
+              <span className="dash-kv-val">{loading ? '—' : paidBookingsCount}</span>
+            </div>
+            <div
+              className="dash-kv-row"
+              onMouseEnter={() =>
+                setHoveredPlatformItem(
+                  `Collection Rate: ${collectionRate}% (${paidBookingsCount} of ${scopedBookings.length})`
+                )
+              }
+              onMouseLeave={() => setHoveredPlatformItem(null)}
+            >
+              <span className="dash-kv-label">Collection Rate</span>
+              <span className="dash-kv-val">{loading ? '—' : `${collectionRate}%`}</span>
+            </div>
           </div>
+
+          <div
+            className="dash-progress-track"
+            style={{ marginTop: '14px' }}
+            onMouseEnter={() =>
+              setHoveredPlatformItem(`Payment Collection Progress: ${collectionRate}% completed`)
+            }
+            onMouseLeave={() => setHoveredPlatformItem(null)}
+          >
+            <div
+              className="dash-progress-fill"
+              style={{ width: `${loading ? 0 : collectionRate}%` }}
+            />
+          </div>
+
+          {(hoveredSection === 'platform' || hoveredPlatformItem) && (
+            <div className="dash-hover-detail">
+              <span>
+                {hoveredPlatformItem ||
+                  `${activeDoctors} active doctors • ${collectionRate}% booking collection rate`}
+              </span>
+            </div>
+          )}
         </div>
       </div>
 
-      {/* Bottom Full-Width Bar Chart: Doctor Bookings Graph */}
-      <div className="card">
-        <div className="card-header">
-          <div>
-            <h2 className="card-title">Doctor Bookings Graph</h2>
-            <span className="secondary-cell">
-              {bookingChartMode === 'byDoctor'
-                ? 'Top doctors by appointment booking count'
-                : `Monthly appointment bookings (${new Date().getFullYear()})`}
-            </span>
-          </div>
-          <div className="header-actions">
-            <button
-              type="button"
-              className={`btn btn-sm ${bookingChartMode === 'byDoctor' ? 'btn-primary' : 'btn-secondary'}`}
-              onClick={() => setBookingChartMode('byDoctor')}
-            >
-              By Doctor
-            </button>
-            <button
-              type="button"
-              className={`btn btn-sm ${bookingChartMode === 'byMonth' ? 'btn-primary' : 'btn-secondary'}`}
-              onClick={() => setBookingChartMode('byMonth')}
-            >
-              By Month
-            </button>
-            <button
-              type="button"
-              className="btn btn-sm btn-secondary"
-              onClick={() => navigate('/bookings')}
-            >
-              All Bookings →
+      {/* Row 2: 3-Column Bento Grid */}
+      <div className="dash-bento-bottom">
+        {/* Card 4: Top Doctors Ranked List */}
+        <div
+          className="dash-card"
+          onMouseEnter={() => setHoveredSection('doctors')}
+          onMouseLeave={() => {
+            setHoveredSection(null);
+            setHoveredDoctor(null);
+          }}
+        >
+          <div className="dash-card-header">
+            <h2 className="dash-card-title">Top Doctors</h2>
+            <button type="button" className="btn-link" onClick={() => navigate('/bookings')}>
+              All →
             </button>
           </div>
+
+          <div className="dash-rank-header">
+            <span>Doctor Name</span>
+            <span>Bookings</span>
+          </div>
+
+          {loading ? (
+            <div className="empty-state" style={{ padding: '20px' }}>Loading doctors...</div>
+          ) : topDoctors.length === 0 ? (
+            <div className="empty-state" style={{ padding: '20px' }}>No bookings yet.</div>
+          ) : (
+            <div className="dash-rank-list">
+              {topDoctors.map((doc) => (
+                <div
+                  key={doc.id}
+                  className="dash-rank-row"
+                  onMouseEnter={() => setHoveredDoctor(doc)}
+                  onMouseLeave={() => setHoveredDoctor(null)}
+                  onClick={() => {
+                    if (doc.id && doc.id !== doc.name) {
+                      navigate(`/bookings?doctorId=${encodeURIComponent(doc.id)}`);
+                    } else {
+                      navigate('/bookings');
+                    }
+                  }}
+                >
+                  <span className="dash-rank-name">{doc.name}</span>
+                  <span className="dash-rank-val">{doc.count}</span>
+                </div>
+              ))}
+            </div>
+          )}
+
+          {(hoveredSection === 'doctors' || hoveredDoctor) && (
+            <div className="dash-hover-detail">
+              {hoveredDoctor ? (
+                <>
+                  <strong>{hoveredDoctor.name}</strong>
+                  <span>
+                    {hoveredDoctor.count} bookings • {formatCurrency(hoveredDoctor.revenue)}
+                  </span>
+                </>
+              ) : (
+                <span>Hover a doctor to see booking revenue; click to filter bookings</span>
+              )}
+            </div>
+          )}
         </div>
 
-        <div className="chart-body">
-          {loading ? (
-            <div className="empty-state">Loading doctor bookings graph...</div>
-          ) : doctorBookingsData.length === 0 ? (
-            <div className="empty-state">No appointment bookings found.</div>
-          ) : (
-            <div className="bar-chart-container">
-              <div className="bar-chart-grid">
-                {doctorBookingsData.map((item, idx) => {
-                  const pct = Math.max(6, Math.round((item.count / maxBarCount) * 100));
+        {/* Card 5: Revenue Analytics (Multi-Line Smooth Chart) */}
+        <div
+          className="dash-card"
+          onMouseEnter={() => setHoveredSection('revenue')}
+          onMouseLeave={() => {
+            setHoveredSection(null);
+            setHoveredSalesIdx(null);
+          }}
+        >
+          <div className="dash-card-header">
+            <h2 className="dash-card-title">Revenue Analytics</h2>
+            <span className="clients-pill blue">
+              {hoveredSalesIdx !== null
+                ? `${monthlySeries.labels[hoveredSalesIdx]} ${new Date().getFullYear()}`
+                : new Date().getFullYear()}
+            </span>
+          </div>
+
+          <div className="dash-sales-metrics">
+            <div>
+              <div className="dash-sales-metric-label">
+                <span className="dash-dot-outline" style={{ borderColor: '#ec4899' }} />
+                Plan Revenue
+              </div>
+              <div className="dash-sales-metric-val" style={{ color: '#ec4899' }}>
+                {loading
+                  ? '—'
+                  : formatCurrency(
+                      hoveredSalesIdx !== null
+                        ? monthlySeries.planRev[hoveredSalesIdx]
+                        : planRevenue
+                    )}
+              </div>
+            </div>
+
+            <div>
+              <div className="dash-sales-metric-label">
+                <span className="dash-dot-outline" style={{ borderColor: '#26204a' }} />
+                Booking Revenue
+              </div>
+              <div className="dash-sales-metric-val" style={{ color: '#26204a' }}>
+                {loading
+                  ? '—'
+                  : formatCurrency(
+                      hoveredSalesIdx !== null
+                        ? monthlySeries.bookRev[hoveredSalesIdx]
+                        : bookingRevenue
+                    )}
+              </div>
+            </div>
+
+            <div>
+              <div className="dash-sales-metric-label">
+                <span className="dash-dot-outline" style={{ borderColor: '#f97316' }} />
+                Total Revenue
+              </div>
+              <div className="dash-sales-metric-val" style={{ color: '#f97316' }}>
+                {loading
+                  ? '—'
+                  : formatCurrency(
+                      hoveredSalesIdx !== null
+                        ? monthlySeries.totalRev[hoveredSalesIdx]
+                        : totalRevenue
+                    )}
+              </div>
+            </div>
+          </div>
+
+          <div style={{ flex: 1, display: 'flex', alignItems: 'flex-end' }}>
+            {loading ? (
+              <div className="empty-state" style={{ padding: '20px' }}>Loading chart...</div>
+            ) : (
+              <svg
+                viewBox={`0 0 ${salesChart.w} ${salesChart.h}`}
+                style={{ width: '100%', height: 'auto' }}
+                role="img"
+                aria-label="Revenue analytics multi-line chart"
+              >
+                <line
+                  x1="14"
+                  y1={salesChart.h - 28}
+                  x2={salesChart.w - 14}
+                  y2={salesChart.h - 28}
+                  stroke="#e2e8f0"
+                />
+                {salesChart.total.pathD && (
+                  <path
+                    d={salesChart.total.pathD}
+                    fill="none"
+                    stroke="#ec4899"
+                    strokeWidth="2.5"
+                    strokeLinecap="round"
+                  />
+                )}
+                {salesChart.plan.pathD && (
+                  <path
+                    d={salesChart.plan.pathD}
+                    fill="none"
+                    stroke="#26204a"
+                    strokeWidth="2.5"
+                    strokeLinecap="round"
+                  />
+                )}
+                {salesChart.booking.pathD && (
+                  <path
+                    d={salesChart.booking.pathD}
+                    fill="none"
+                    stroke="#f97316"
+                    strokeWidth="2.5"
+                    strokeLinecap="round"
+                  />
+                )}
+
+                {hoveredSalesIdx !== null && salesChart.total.points[hoveredSalesIdx] && (
+                  <line
+                    x1={salesChart.total.points[hoveredSalesIdx].x}
+                    y1={8}
+                    x2={salesChart.total.points[hoveredSalesIdx].x}
+                    y2={salesChart.h - 28}
+                    stroke="#94a3b8"
+                    strokeDasharray="3 3"
+                  />
+                )}
+
+                {salesChart.total.points.map((pt, idx) => {
+                  const colW = salesChart.w / Math.max(1, salesChart.total.points.length);
                   return (
-                    <div
-                      key={item.id || item.label}
-                      className="bar-column"
-                      onMouseEnter={() => setHoveredBarIdx(idx)}
-                      onMouseLeave={() => setHoveredBarIdx(null)}
-                      onClick={() => {
-                        if (bookingChartMode === 'byDoctor' && item.id && item.id !== item.subLabel) {
-                          navigate(`/bookings?doctorId=${encodeURIComponent(item.id)}`);
-                        } else {
-                          navigate('/bookings');
-                        }
-                      }}
-                      title={`${item.subLabel}: ${item.count} bookings`}
+                    <g
+                      key={monthlySeries.labels[idx]}
+                      onMouseEnter={() => setHoveredSalesIdx(idx)}
+                      style={{ cursor: 'pointer' }}
                     >
-                      <div className="bar-value-label">
-                        {hoveredBarIdx === idx || doctorBookingsData.length <= 8 ? item.count : ''}
-                      </div>
-                      <div className="bar-track">
-                        <div
-                          className="bar-fill"
-                          style={{ height: `${pct}%` }}
-                        />
-                      </div>
-                      <div className="bar-x-label">{item.label}</div>
-                    </div>
+                      <rect
+                        x={pt.x - colW / 2}
+                        y={0}
+                        width={colW}
+                        height={salesChart.h}
+                        fill="transparent"
+                      />
+                      {hoveredSalesIdx === idx && (
+                        <>
+                          <circle cx={pt.x} cy={pt.y} r="4.5" fill="#ec4899" stroke="#fff" strokeWidth="1.5" />
+                          <circle
+                            cx={salesChart.plan.points[idx].x}
+                            cy={salesChart.plan.points[idx].y}
+                            r="4.5"
+                            fill="#26204a"
+                            stroke="#fff"
+                            strokeWidth="1.5"
+                          />
+                          <circle
+                            cx={salesChart.booking.points[idx].x}
+                            cy={salesChart.booking.points[idx].y}
+                            r="4.5"
+                            fill="#f97316"
+                            stroke="#fff"
+                            strokeWidth="1.5"
+                          />
+                        </>
+                      )}
+                      <text
+                        x={pt.x}
+                        y={salesChart.h - 8}
+                        textAnchor="middle"
+                        className="chart-axis-text"
+                        style={
+                          hoveredSalesIdx === idx
+                            ? { fill: '#26204a', fontWeight: 700 }
+                            : undefined
+                        }
+                      >
+                        {monthlySeries.labels[idx]}
+                      </text>
+                    </g>
                   );
                 })}
-              </div>
+              </svg>
+            )}
+          </div>
+
+          {(hoveredSection === 'revenue' || hoveredSalesIdx !== null) && (
+            <div className="dash-hover-detail">
+              {hoveredSalesIdx !== null ? (
+                <>
+                  <strong>{monthlySeries.labels[hoveredSalesIdx]} Breakdown:</strong>
+                  <span>Plan: {formatCurrency(monthlySeries.planRev[hoveredSalesIdx])}</span>
+                  <span>Booking: {formatCurrency(monthlySeries.bookRev[hoveredSalesIdx])}</span>
+                  <strong>Total: {formatCurrency(monthlySeries.totalRev[hoveredSalesIdx])}</strong>
+                </>
+              ) : (
+                <span>Hover any month on the chart to inspect revenue breakdown</span>
+              )}
+            </div>
+          )}
+        </div>
+
+        {/* Card 6: Earnings Summary (Stacked Metrics + Mini Dual-Tone Bars) */}
+        <div
+          className="dash-card"
+          onMouseEnter={() => setHoveredSection('earnings')}
+          onMouseLeave={() => {
+            setHoveredSection(null);
+            setHoveredEarningItem(null);
+          }}
+        >
+          <div className="dash-card-header">
+            <h2 className="dash-card-title">Earnings Summary</h2>
+            <button type="button" className="btn-link" onClick={() => navigate('/plans')}>
+              Plans →
+            </button>
+          </div>
+
+          <div
+            className="dash-earning-block"
+            onMouseEnter={() =>
+              setHoveredEarningItem(
+                `Plan Revenue: ${formatCurrency(planRevenue)} across ${paidOrders.length} paid orders`
+              )
+            }
+            onMouseLeave={() => setHoveredEarningItem(null)}
+            onClick={() => navigate('/plans')}
+          >
+            <div className="dash-earning-label">Plan Revenue</div>
+            <div className="dash-earning-val">
+              {loading ? '—' : formatCurrency(planRevenue)}
+            </div>
+            <div className="dash-earning-sub">
+              {paidOrders.length} paid plan purchases
+            </div>
+          </div>
+
+          <div
+            className="dash-earning-block"
+            onMouseEnter={() =>
+              setHoveredEarningItem(
+                `Booking Revenue: ${formatCurrency(bookingRevenue)} from ${paidBookingsCount} paid appointments`
+              )
+            }
+            onMouseLeave={() => setHoveredEarningItem(null)}
+            onClick={() => navigate('/bookings')}
+          >
+            <div className="dash-earning-label">Booking Revenue</div>
+            <div className="dash-earning-val">
+              {loading ? '—' : formatCurrency(bookingRevenue)}
+            </div>
+            <div className="dash-earning-sub">
+              {paidBookingsCount} paid appointments
+            </div>
+          </div>
+
+          <div className="dash-mini-bars" aria-label="Monthly booking volume bars">
+            {monthlySeries.bookCounts.map((cnt, idx) => {
+              const pct = Math.max(12, Math.round((cnt / maxMiniBar) * 100));
+              return (
+                <div
+                  key={monthlySeries.labels[idx]}
+                  className="dash-mini-bar-track"
+                  style={{ cursor: 'pointer' }}
+                  onMouseEnter={() =>
+                    setHoveredEarningItem(
+                      `${monthlySeries.labels[idx]}: ${cnt} bookings • ${formatCurrency(
+                        monthlySeries.totalRev[idx]
+                      )} revenue`
+                    )
+                  }
+                  onMouseLeave={() => setHoveredEarningItem(null)}
+                >
+                  <div className="dash-mini-bar-fill" style={{ height: `${pct}%` }} />
+                </div>
+              );
+            })}
+          </div>
+
+          {(hoveredSection === 'earnings' || hoveredEarningItem) && (
+            <div className="dash-hover-detail">
+              <span>
+                {hoveredEarningItem ||
+                  `Combined Earnings: ${formatCurrency(totalRevenue)} • Hover bars for monthly stats`}
+              </span>
             </div>
           )}
         </div>

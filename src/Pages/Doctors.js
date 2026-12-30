@@ -16,6 +16,19 @@ function formatDate(dateValue) {
   });
 }
 
+function getInitial(name, fallback = 'D') {
+  const cleaned = typeof name === 'string' ? name.trim().replace(/^Dr\.?\s+/i, '') : '';
+  return cleaned ? cleaned.charAt(0).toUpperCase() : fallback;
+}
+
+function escapeCsvCell(value) {
+  const str = value == null ? '' : String(value);
+  if (str.includes('"') || str.includes(',') || str.includes('\n')) {
+    return `"${str.replace(/"/g, '""')}"`;
+  }
+  return str;
+}
+
 function Doctors() {
   const navigate = useNavigate();
   const [searchParams, setSearchParams] = useSearchParams();
@@ -28,6 +41,7 @@ function Doctors() {
   const [error, setError] = useState('');
   const [searchQuery, setSearchQuery] = useState('');
   const [statusFilter, setStatusFilter] = useState('all');
+  const [specializationFilter, setSpecializationFilter] = useState('all');
   const [selectedDoctor, setSelectedDoctor] = useState(null);
 
   useEffect(() => {
@@ -87,12 +101,63 @@ function Doctors() {
     }
   };
 
+  const doctorStats = useMemo(() => {
+    const total = doctors.length;
+    const active = doctors.filter((d) => (d.status || 'active') === 'active').length;
+    const inactive = total - active;
+
+    const specMap = new Map();
+    const clientSet = new Set();
+    for (const d of doctors) {
+      const spec = typeof d.specialization === 'string' ? d.specialization.trim() : '';
+      if (spec) {
+        specMap.set(spec, (specMap.get(spec) || 0) + 1);
+      }
+      if (d.clientId) {
+        clientSet.add(d.clientId);
+      }
+    }
+
+    const specializations = Array.from(specMap.entries())
+      .sort((a, b) => a[0].localeCompare(b[0]))
+      .map(([name, count]) => ({ name, count }));
+
+    return {
+      total,
+      active,
+      inactive,
+      specializations,
+      clientCount: clientSet.size,
+    };
+  }, [doctors]);
+
+  const hasActiveFilters =
+    searchQuery.trim() !== '' ||
+    statusFilter !== 'all' ||
+    specializationFilter !== 'all' ||
+    selectedClientId !== '';
+
+  const handleResetFilters = () => {
+    setSearchQuery('');
+    setStatusFilter('all');
+    setSpecializationFilter('all');
+    if (selectedClientId) {
+      handleClientChange('');
+    }
+  };
+
   const filteredDoctors = useMemo(() => {
     const query = searchQuery.trim().toLowerCase();
     return doctors.filter((doc) => {
       const matchesStatus =
         statusFilter === 'all' || (doc.status || 'active') === statusFilter;
       if (!matchesStatus) return false;
+
+      const docSpec = typeof doc.specialization === 'string' ? doc.specialization.trim() : '';
+      const matchesSpec =
+        specializationFilter === 'all' || docSpec === specializationFilter;
+      if (!matchesSpec) return false;
+
       if (!query) return true;
 
       const searchableFields = [
@@ -108,36 +173,146 @@ function Doctors() {
         (val) => typeof val === 'string' && val.toLowerCase().includes(query)
       );
     });
-  }, [doctors, searchQuery, statusFilter]);
+  }, [doctors, searchQuery, statusFilter, specializationFilter]);
+
+  const handleExportCsv = () => {
+    if (filteredDoctors.length === 0) return;
+    const headers = [
+      'Client ID',
+      'Doctor Name',
+      'Qualification',
+      'Specialization',
+      'Experience (yrs)',
+      'Phone',
+      'Email',
+      'Consultation Fee',
+      'Status',
+      'Created At',
+    ];
+    const rows = filteredDoctors.map((d) => [
+      d.clientId || '',
+      d.name || '',
+      d.qualification || '',
+      d.specialization || '',
+      d.experience ?? '',
+      d.phone || '',
+      d.email || '',
+      d.consultationFee ?? '',
+      d.status || 'active',
+      d.createdAt ? new Date(d.createdAt).toISOString() : '',
+    ]);
+    const csvContent = [headers, ...rows]
+      .map((row) => row.map(escapeCsvCell).join(','))
+      .join('\n');
+
+    const blob = new Blob([csvContent], { type: 'text/csv;charset=utf-8;' });
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement('a');
+    link.href = url;
+    link.setAttribute('download', `doctors-list-${new Date().toISOString().slice(0, 10)}.csv`);
+    document.body.appendChild(link);
+    link.click();
+    document.body.removeChild(link);
+    URL.revokeObjectURL(url);
+  };
 
   return (
     <div className="page-container">
-      <div className="page-header">
-        <div>
-          <h1 className="page-title">Doctors</h1>
-          <p className="page-subtitle">
-            {selectedClientId
-              ? `Showing doctors for Client ID: ${selectedClientId}`
-              : 'Showing doctors across all clients (select a Client ID to filter)'}
-          </p>
-        </div>
-        <div className="header-actions">
-          {selectedClientId && (
+      {/* Top Bar: Title Left + Compact Filters & Export Right */}
+      <div className="clients-topbar">
+        <h1 className="clients-title">
+          Doctors <span className="clients-title-accent">List</span>
+        </h1>
+
+        <div className="clients-toolbar-controls">
+          <div className="clients-search-wrap">
+            <span className="clients-search-icon" aria-hidden="true">
+              <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+                <circle cx="11" cy="11" r="8" />
+                <line x1="21" y1="21" x2="16.65" y2="16.65" />
+              </svg>
+            </span>
+            <input
+              type="text"
+              className="clients-control-input"
+              placeholder="Search..."
+              value={searchQuery}
+              onChange={(e) => setSearchQuery(e.target.value)}
+            />
+          </div>
+
+          <select
+            className="clients-control-select"
+            value={selectedClientId}
+            onChange={(e) => handleClientChange(e.target.value)}
+            aria-label="Filter by Client ID"
+          >
+            <option value="">Client: All</option>
+            {clients
+              .filter((c) => c.clientId)
+              .map((c) => (
+                <option key={c._id} value={c.clientId}>
+                  {c.clientId} — {c.companyName || c.name || 'Unnamed'}
+                </option>
+              ))}
+          </select>
+
+          <select
+            className="clients-control-select"
+            value={specializationFilter}
+            onChange={(e) => setSpecializationFilter(e.target.value)}
+            aria-label="Filter by specialization"
+          >
+            <option value="all">Specialty: All ({doctorStats.specializations.length})</option>
+            {doctorStats.specializations.map((s) => (
+              <option key={s.name} value={s.name}>
+                {s.name} ({s.count})
+              </option>
+            ))}
+          </select>
+
+          <select
+            className="clients-control-select"
+            value={statusFilter}
+            onChange={(e) => setStatusFilter(e.target.value)}
+            aria-label="Filter by status"
+          >
+            <option value="all">Status: All ({doctorStats.total})</option>
+            <option value="active">Active ({doctorStats.active})</option>
+            <option value="inactive">Inactive ({doctorStats.inactive})</option>
+          </select>
+
+          {hasActiveFilters && (
             <button
               type="button"
-              className="btn btn-secondary"
-              onClick={() => handleClientChange('')}
+              className="clients-icon-btn"
+              onClick={handleResetFilters}
             >
-              Clear Client Filter
+              Clear
             </button>
           )}
+
           <button
             type="button"
-            className="btn btn-secondary"
+            className="clients-icon-btn"
             onClick={fetchDoctors}
             disabled={loading}
           >
             {loading ? 'Refreshing...' : 'Refresh'}
+          </button>
+
+          <button
+            type="button"
+            className="clients-export-btn"
+            onClick={handleExportCsv}
+            disabled={loading || filteredDoctors.length === 0}
+          >
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+              <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4" />
+              <polyline points="7 10 12 15 17 10" />
+              <line x1="12" y1="15" x2="12" y2="3" />
+            </svg>
+            Export
           </button>
         </div>
       </div>
@@ -151,147 +326,208 @@ function Doctors() {
         </div>
       )}
 
-      <div className="card">
-        <div className="toolbar">
-          <div className="filter-group" style={{ minWidth: '240px' }}>
-            <select
-              className="select"
-              value={selectedClientId}
-              onChange={(e) => handleClientChange(e.target.value)}
-              aria-label="Filter by Client ID"
-            >
-              <option value="">All Clients</option>
-              {clients
-                .filter((c) => c.clientId)
-                .map((c) => (
-                  <option key={c._id} value={c.clientId}>
-                    {c.clientId} — {c.companyName || c.name || 'Unnamed Client'}
-                  </option>
-                ))}
-            </select>
+      {/* 4 KPI Stats Cards */}
+      <div className="clients-kpi-grid">
+        <div
+          className={`clients-kpi-card${!hasActiveFilters ? ' is-active' : ''}`}
+          onClick={handleResetFilters}
+          title="Show all doctors"
+        >
+          <div className="clients-kpi-top">
+            <span className="clients-kpi-label">TOTAL DOCTORS</span>
+            <span className="clients-kpi-badge blue" aria-hidden="true">
+              <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+                <path d="M17 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2" />
+                <circle cx="9" cy="7" r="4" />
+                <path d="M23 21v-2a4 4 0 0 0-3-3.87" />
+                <path d="M16 3.13a4 4 0 0 1 0 7.75" />
+              </svg>
+            </span>
           </div>
-
-          <div className="search-box">
-            <input
-              type="text"
-              className="input"
-              placeholder="Search by doctor name, specialization, phone, email, or client ID..."
-              value={searchQuery}
-              onChange={(e) => setSearchQuery(e.target.value)}
-            />
-          </div>
-
-          <div className="filter-group">
-            <select
-              className="select"
-              value={statusFilter}
-              onChange={(e) => setStatusFilter(e.target.value)}
-              aria-label="Filter by status"
-            >
-              <option value="all">All Statuses ({doctors.length})</option>
-              <option value="active">
-                Active ({doctors.filter((d) => (d.status || 'active') === 'active').length})
-              </option>
-              <option value="inactive">
-                Inactive ({doctors.filter((d) => d.status === 'inactive').length})
-              </option>
-            </select>
+          <div className="clients-kpi-value">{loading ? '—' : doctorStats.total}</div>
+          <div className="clients-kpi-sub">
+            {filteredDoctors.length} showing in table
           </div>
         </div>
 
+        <div
+          className={`clients-kpi-card${statusFilter === 'active' ? ' is-active' : ''}`}
+          onClick={() => setStatusFilter((prev) => (prev === 'active' ? 'all' : 'active'))}
+          title="Filter by active doctors"
+        >
+          <div className="clients-kpi-top">
+            <span className="clients-kpi-label">ACTIVE DOCTORS</span>
+            <span className="clients-kpi-badge green" aria-hidden="true">
+              <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+                <path d="M22 11.08V12a10 10 0 1 1-5.93-9.14" />
+                <polyline points="22 4 12 14.01 9 11.01" />
+              </svg>
+            </span>
+          </div>
+          <div className="clients-kpi-value">{loading ? '—' : doctorStats.active}</div>
+          <div className="clients-kpi-sub">currently active</div>
+        </div>
+
+        <div
+          className={`clients-kpi-card${statusFilter === 'inactive' ? ' is-active' : ''}`}
+          onClick={() => setStatusFilter((prev) => (prev === 'inactive' ? 'all' : 'inactive'))}
+          title="Filter by inactive doctors"
+        >
+          <div className="clients-kpi-top">
+            <span className="clients-kpi-label">INACTIVE DOCTORS</span>
+            <span className="clients-kpi-badge amber" aria-hidden="true">
+              <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+                <circle cx="12" cy="12" r="10" />
+                <line x1="12" y1="8" x2="12" y2="12" />
+                <line x1="12" y1="16" x2="12.01" y2="16" />
+              </svg>
+            </span>
+          </div>
+          <div className="clients-kpi-value">{loading ? '—' : doctorStats.inactive}</div>
+          <div className="clients-kpi-sub">inactive accounts</div>
+        </div>
+
+        <div
+          className={`clients-kpi-card${specializationFilter !== 'all' ? ' is-active' : ''}`}
+          onClick={() => setSpecializationFilter('all')}
+          title="Specializations count"
+        >
+          <div className="clients-kpi-top">
+            <span className="clients-kpi-label">SPECIALIZATIONS</span>
+            <span className="clients-kpi-badge indigo" aria-hidden="true">
+              <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+                <polygon points="22 3 2 3 10 12.46 10 19 14 21 14 12.46 22 3" />
+              </svg>
+            </span>
+          </div>
+          <div className="clients-kpi-value">
+            {loading ? '—' : doctorStats.specializations.length}
+          </div>
+          <div className="clients-kpi-sub">
+            across {doctorStats.clientCount} {doctorStats.clientCount === 1 ? 'client' : 'clients'}
+          </div>
+        </div>
+      </div>
+
+      {/* Table Card */}
+      <div className="clients-table-card">
         {loading ? (
           <div className="empty-state">Loading doctors...</div>
         ) : filteredDoctors.length === 0 ? (
           <div className="empty-state">
             {selectedClientId
               ? `No doctors found for Client ID "${selectedClientId}".`
-              : 'No doctors found.'}
+              : 'No doctors match your search or filter.'}
           </div>
         ) : (
           <div className="table-wrapper">
             <table className="data-table">
               <thead>
                 <tr>
-                  <th>Client ID</th>
-                  <th>Doctor Name</th>
-                  <th>Specialization</th>
-                  <th>Experience</th>
-                  <th>Contact</th>
-                  <th>Fee</th>
-                  <th>Status</th>
-                  <th>Action</th>
+                  <th>CLIENT ID</th>
+                  <th>DOCTOR NAME</th>
+                  <th>SPECIALIZATION</th>
+                  <th>EXPERIENCE</th>
+                  <th>CONTACT</th>
+                  <th>FEE</th>
+                  <th>STATUS</th>
+                  <th>ACTION</th>
                 </tr>
               </thead>
               <tbody>
-                {filteredDoctors.map((doc) => (
-                  <tr
-                    key={doc._id}
-                    className="clickable-row"
-                    onClick={() => setSelectedDoctor(doc)}
-                  >
-                    <td className="mono">{doc.clientId || '—'}</td>
-                    <td>
-                      <div className="primary-cell">{doc.name || '—'}</div>
-                      {doc.qualification && (
-                        <div className="secondary-cell">{doc.qualification}</div>
-                      )}
-                    </td>
-                    <td>{doc.specialization || '—'}</td>
-                    <td>
-                      {doc.experience !== undefined && doc.experience !== null
-                        ? `${doc.experience} yrs`
-                        : '—'}
-                    </td>
-                    <td>
-                      <div className="primary-cell">{doc.phone || '—'}</div>
-                      <div className="secondary-cell">{doc.email || '—'}</div>
-                    </td>
-                    <td>
-                      {doc.consultationFee !== undefined && doc.consultationFee !== null
-                        ? `₹${doc.consultationFee}`
-                        : '—'}
-                    </td>
-                    <td>
-                      <span
-                        className={`badge ${
-                          (doc.status || 'active') === 'active'
-                            ? 'badge-approved'
-                            : 'badge-rejected'
-                        }`}
-                      >
-                        {doc.status || 'active'}
-                      </span>
-                    </td>
-                    <td>
-                      <div className="status-actions">
-                        <button
-                          type="button"
-                          className="btn btn-sm btn-primary"
-                          onClick={(e) => {
-                            e.stopPropagation();
-                            const params = new URLSearchParams({ doctorId: doc._id });
-                            if (doc.clientId) params.set('clientId', doc.clientId);
-                            navigate(`/bookings?${params.toString()}`);
-                          }}
-                        >
-                          Bookings
-                        </button>
-                        <button
-                          type="button"
-                          className="btn btn-sm btn-secondary"
-                          onClick={(e) => {
-                            e.stopPropagation();
-                            setSelectedDoctor(doc);
-                          }}
-                        >
-                          Details
-                        </button>
-                      </div>
-                    </td>
-                  </tr>
-                ))}
+                {filteredDoctors.map((doc) => {
+                  const isActive = (doc.status || 'active') === 'active';
+                  return (
+                    <tr
+                      key={doc._id}
+                      className="clickable-row"
+                      onClick={() => setSelectedDoctor(doc)}
+                    >
+                      <td className="mono" style={{ fontWeight: 600, color: '#26204a' }}>
+                        {doc.clientId || '—'}
+                      </td>
+                      <td>
+                        <div className="client-name-cell">
+                          <span className="client-avatar" aria-hidden="true">
+                            {getInitial(doc.name)}
+                          </span>
+                          <div>
+                            <div className="primary-cell">{doc.name || '—'}</div>
+                            {doc.qualification && (
+                              <div className="secondary-cell">{doc.qualification}</div>
+                            )}
+                          </div>
+                        </div>
+                      </td>
+                      <td>{doc.specialization || '—'}</td>
+                      <td>
+                        {doc.experience !== undefined && doc.experience !== null
+                          ? `${doc.experience} yrs`
+                          : '—'}
+                      </td>
+                      <td>
+                        <div className="primary-cell">{doc.phone || '—'}</div>
+                        <div className="secondary-cell">{doc.email || '—'}</div>
+                      </td>
+                      <td style={{ fontWeight: 600, color: '#26204a' }}>
+                        {doc.consultationFee !== undefined && doc.consultationFee !== null
+                          ? `₹${doc.consultationFee}`
+                          : '—'}
+                      </td>
+                      <td>
+                        <span className={`clients-pill ${isActive ? 'green' : 'red'}`}>
+                          <span className="clients-pill-dot" />
+                          {doc.status || 'active'}
+                        </span>
+                      </td>
+                      <td>
+                        <div className="status-actions">
+                          <button
+                            type="button"
+                            className="clients-pill blue"
+                            style={{ border: 'none', cursor: 'pointer' }}
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              const params = new URLSearchParams({ doctorId: doc._id });
+                              if (doc.clientId) params.set('clientId', doc.clientId);
+                              navigate(`/bookings?${params.toString()}`);
+                            }}
+                          >
+                            Bookings
+                          </button>
+                          <button
+                            type="button"
+                            className="clients-details-btn"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              setSelectedDoctor(doc);
+                            }}
+                          >
+                            Details
+                          </button>
+                        </div>
+                      </td>
+                    </tr>
+                  );
+                })}
               </tbody>
             </table>
+          </div>
+        )}
+        {!loading && filteredDoctors.length > 0 && (
+          <div className="clients-table-footer">
+            <span>
+              Showing <strong>{filteredDoctors.length}</strong> of <strong>{doctors.length}</strong> doctors
+            </span>
+            {hasActiveFilters && (
+              <button
+                type="button"
+                className="clients-icon-btn"
+                onClick={handleResetFilters}
+              >
+                Reset all filters
+              </button>
+            )}
           </div>
         )}
       </div>

@@ -36,6 +36,26 @@ function formatCurrency(value) {
   return `₹${Math.round(num).toLocaleString('en-IN')}`;
 }
 
+function getInitial(name, fallback = 'P') {
+  const cleaned = typeof name === 'string' ? name.trim() : '';
+  return cleaned ? cleaned.charAt(0).toUpperCase() : fallback;
+}
+
+function getPaymentPillClass(payStatus) {
+  const p = (payStatus || 'pending').toLowerCase();
+  if (p === 'paid') return 'green';
+  if (p === 'partial' || p === 'pending') return 'amber';
+  return 'red';
+}
+
+function escapeCsvCell(value) {
+  const str = value == null ? '' : String(value);
+  if (str.includes('"') || str.includes(',') || str.includes('\n')) {
+    return `"${str.replace(/"/g, '""')}"`;
+  }
+  return str;
+}
+
 function Bookings() {
   const [searchParams, setSearchParams] = useSearchParams();
   const initialDoctorId = searchParams.get('doctorId') || '';
@@ -253,49 +273,162 @@ function Bookings() {
     ? `${selectedMonthLabel} ${selectedYear} Bookings`
     : 'All Bookings Summary';
 
+  const hasActiveFilters =
+    Boolean(selectedDoctorId) ||
+    Boolean(selectedClientId) ||
+    Boolean(selectedMonth) ||
+    Boolean(selectedDate) ||
+    searchQuery.trim() !== '' ||
+    paymentFilter !== 'all';
+
+  const handleExportCsv = () => {
+    if (filteredBookings.length === 0) return;
+    const headers = [
+      'PID',
+      'Patient Name',
+      'Patient Phone',
+      'Doctor',
+      'Specialization',
+      'Client ID',
+      'Appointment Date',
+      'Time Slot',
+      'Type',
+      'Final Payable',
+      'Amount Paid',
+      'Payment Status',
+    ];
+    const rows = filteredBookings.map((b) => {
+      const slot = b.slotDetails || {};
+      return [
+        b.customPID || '',
+        b.patientName || '',
+        b.patientPhone || '',
+        slot.doctorName || b.doctorName || '',
+        slot.doctorSpecialization || b.doctorSpecialization || '',
+        b.clientId || '',
+        b.appointmentDate || '',
+        slot.slotTime || b.slotTime || '',
+        b.isOP ? 'Walk-In (OP)' : b.bookingType || 'Online',
+        b.finalPayable ?? b.totalAmount ?? 0,
+        b.amountPaid ?? 0,
+        b.paymentStatus || 'pending',
+      ];
+    });
+    const csvContent = [headers, ...rows]
+      .map((row) => row.map(escapeCsvCell).join(','))
+      .join('\n');
+
+    const blob = new Blob([csvContent], { type: 'text/csv;charset=utf-8;' });
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement('a');
+    link.href = url;
+    link.setAttribute('download', `bookings-list-${new Date().toISOString().slice(0, 10)}.csv`);
+    document.body.appendChild(link);
+    link.click();
+    document.body.removeChild(link);
+    URL.revokeObjectURL(url);
+  };
+
   return (
     <div className="page-container">
-      <div className="page-header">
-        <div>
-          <h1 className="page-title">Appointment Bookings</h1>
-          <p className="page-subtitle">
-            {selectedDoctorId
-              ? `Doctor: ${selectedDoctorObj?.name || selectedDoctorId}`
-              : 'All doctors'}
-            {selectedDate
-              ? ` • Date: ${selectedDate}`
-              : selectedMonth
-              ? ` • Month: ${selectedMonthLabel} ${selectedYear}`
-              : ' • Select a month or date to view detailed breakdown'}
-          </p>
-        </div>
-        <div className="header-actions">
+      {/* Top Bar: Title Left + Compact Filters & Export Right */}
+      <div className="clients-topbar">
+        <h1 className="clients-title">
+          Bookings <span className="clients-title-accent">List</span>
+        </h1>
+
+        <div className="clients-toolbar-controls">
+          <div className="clients-search-wrap">
+            <span className="clients-search-icon" aria-hidden="true">
+              <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+                <circle cx="11" cy="11" r="8" />
+                <line x1="21" y1="21" x2="16.65" y2="16.65" />
+              </svg>
+            </span>
+            <input
+              type="text"
+              className="clients-control-input"
+              placeholder="Search..."
+              value={searchQuery}
+              onChange={(e) => setSearchQuery(e.target.value)}
+            />
+          </div>
+
+          <select
+            className="clients-control-select"
+            value={selectedDoctorId}
+            onChange={(e) => handleDoctorChange(e.target.value)}
+            aria-label="Filter by Doctor"
+          >
+            <option value="">Doctor: All</option>
+            {doctors.map((doc) => (
+              <option key={doc._id} value={doc._id}>
+                {doc.name || 'Unnamed Doctor'}
+                {doc.specialization ? ` (${doc.specialization})` : ''}
+              </option>
+            ))}
+          </select>
+
+          <select
+            className="clients-control-select"
+            value={paymentFilter}
+            onChange={(e) => setPaymentFilter(e.target.value)}
+            aria-label="Filter by payment status"
+          >
+            <option value="all">Payment: All ({bookings.length})</option>
+            <option value="paid">
+              Paid ({bookings.filter((b) => (b.paymentStatus || '').toLowerCase() === 'paid').length})
+            </option>
+            <option value="pending">
+              Pending ({bookings.filter((b) => (b.paymentStatus || 'pending').toLowerCase() === 'pending').length})
+            </option>
+            <option value="partial">
+              Partial ({bookings.filter((b) => (b.paymentStatus || '').toLowerCase() === 'partial').length})
+            </option>
+          </select>
+
           <button
             type="button"
-            className="btn btn-primary"
+            className="clients-icon-btn"
             onClick={() => {
               setModalDateFilter(selectedDate || '');
               setPeriodModalOpen(true);
             }}
           >
-            Open Period Summary
+            Period Summary
           </button>
-          {(selectedDoctorId || selectedClientId || selectedMonth || selectedDate) && (
+
+          {hasActiveFilters && (
             <button
               type="button"
-              className="btn btn-secondary"
+              className="clients-icon-btn"
               onClick={handleClearFilters}
             >
-              Clear Filters
+              Clear
             </button>
           )}
+
           <button
             type="button"
-            className="btn btn-secondary"
+            className="clients-icon-btn"
             onClick={fetchBookings}
             disabled={loading}
           >
             {loading ? 'Refreshing...' : 'Refresh'}
+          </button>
+
+          <button
+            type="button"
+            className="clients-export-btn"
+            onClick={handleExportCsv}
+            disabled={loading || filteredBookings.length === 0}
+          >
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+              <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4" />
+              <polyline points="7 10 12 15 17 10" />
+              <line x1="12" y1="15" x2="12" y2="3" />
+            </svg>
+            Export
           </button>
         </div>
       </div>
@@ -309,14 +442,97 @@ function Bookings() {
         </div>
       )}
 
+      {/* 4 KPI Stats Cards */}
+      <div className="clients-kpi-grid">
+        <div
+          className={`clients-kpi-card${paymentFilter === 'all' ? ' is-active' : ''}`}
+          onClick={() => setPaymentFilter('all')}
+          title="Show all payment statuses"
+        >
+          <div className="clients-kpi-top">
+            <span className="clients-kpi-label">TOTAL BOOKINGS</span>
+            <span className="clients-kpi-badge blue" aria-hidden="true">
+              <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+                <rect x="3" y="4" width="18" height="18" rx="2" ry="2" />
+                <line x1="16" y1="2" x2="16" y2="6" />
+                <line x1="8" y1="2" x2="8" y2="6" />
+                <line x1="3" y1="10" x2="21" y2="10" />
+              </svg>
+            </span>
+          </div>
+          <div className="clients-kpi-value">{loading ? '—' : totalBookings}</div>
+          <div className="clients-kpi-sub">
+            {selectedDoctorId ? `Dr. ${selectedDoctorObj?.name || 'Filtered'}` : 'filtered appointments'}
+          </div>
+        </div>
+
+        <div
+          className={`clients-kpi-card${paymentFilter === 'paid' ? ' is-active' : ''}`}
+          onClick={() => setPaymentFilter((prev) => (prev === 'paid' ? 'all' : 'paid'))}
+          title="Filter by paid bookings"
+        >
+          <div className="clients-kpi-top">
+            <span className="clients-kpi-label">PAID BOOKINGS</span>
+            <span className="clients-kpi-badge green" aria-hidden="true">
+              <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+                <path d="M22 11.08V12a10 10 0 1 1-5.93-9.14" />
+                <polyline points="22 4 12 14.01 9 11.01" />
+              </svg>
+            </span>
+          </div>
+          <div className="clients-kpi-value">{loading ? '—' : paidBookings}</div>
+          <div className="clients-kpi-sub">completed payments</div>
+        </div>
+
+        <div
+          className={`clients-kpi-card${paymentFilter === 'pending' ? ' is-active' : ''}`}
+          onClick={() => setPaymentFilter((prev) => (prev === 'pending' ? 'all' : 'pending'))}
+          title="Filter by pending bookings"
+        >
+          <div className="clients-kpi-top">
+            <span className="clients-kpi-label">PENDING / PARTIAL</span>
+            <span className="clients-kpi-badge amber" aria-hidden="true">
+              <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+                <circle cx="12" cy="12" r="10" />
+                <polyline points="12 6 12 12 16 14" />
+              </svg>
+            </span>
+          </div>
+          <div className="clients-kpi-value">{loading ? '—' : pendingBookings}</div>
+          <div className="clients-kpi-sub">awaiting full payment</div>
+        </div>
+
+        <div
+          className="clients-kpi-card"
+          onClick={() => {
+            setModalDateFilter(selectedDate || '');
+            setPeriodModalOpen(true);
+          }}
+          title="Open Period Summary"
+        >
+          <div className="clients-kpi-top">
+            <span className="clients-kpi-label">TOTAL COLLECTED</span>
+            <span className="clients-kpi-badge indigo" aria-hidden="true">
+              <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+                <line x1="12" y1="1" x2="12" y2="23" />
+                <path d="M17 5H9.5a3.5 3.5 0 0 0 0 7h5a3.5 3.5 0 0 1 0 7H6" />
+              </svg>
+            </span>
+          </div>
+          <div className="clients-kpi-value">
+            {loading ? '—' : formatCurrency(totalPaidAmount)}
+          </div>
+          <div className="clients-kpi-sub">click for period summary</div>
+        </div>
+      </div>
+
       {/* Month & Specific Date Selector */}
-      <div className="card">
+      <div className="clients-table-card">
         <div className="card-header">
-          <h2 className="card-title">Monthly & Date-Wise Filter</h2>
+          <h2 className="card-title">Monthly &amp; Date-Wise Filter</h2>
           <div className="header-actions">
             <select
-              className="select"
-              style={{ width: 'auto', minWidth: '100px' }}
+              className="clients-control-select"
               value={selectedYear}
               onChange={(e) => setSelectedYear(e.target.value)}
               aria-label="Select Year"
@@ -333,8 +549,7 @@ function Bookings() {
             </select>
             <input
               type="date"
-              className="input"
-              style={{ width: 'auto' }}
+              className="clients-control-date"
               value={selectedDate}
               onChange={(e) => handleSelectDate(e.target.value)}
               aria-label="Select Specific Date"
@@ -366,82 +581,8 @@ function Bookings() {
         </div>
       </div>
 
-      <div className="stats-grid">
-        <div className="stat-card">
-          <div className="stat-label">Total Bookings</div>
-          <div className="stat-value">{loading ? '—' : totalBookings}</div>
-          <div className="stat-meta">Filtered appointments</div>
-        </div>
-        <div className="stat-card">
-          <div className="stat-label">Paid</div>
-          <div className="stat-value text-success">{loading ? '—' : paidBookings}</div>
-          <div className="stat-meta">Completed payments</div>
-        </div>
-        <div className="stat-card">
-          <div className="stat-label">Pending / Partial</div>
-          <div className="stat-value text-warning">{loading ? '—' : pendingBookings}</div>
-          <div className="stat-meta">Awaiting full payment</div>
-        </div>
-        <div className="stat-card">
-          <div className="stat-label">Total Collected</div>
-          <div className="stat-value text-info">
-            {loading ? '—' : formatCurrency(totalPaidAmount)}
-          </div>
-          <div className="stat-meta">Amount paid</div>
-        </div>
-      </div>
-
-      <div className="card">
-        <div className="toolbar">
-          <div className="filter-group" style={{ minWidth: '250px' }}>
-            <select
-              className="select"
-              value={selectedDoctorId}
-              onChange={(e) => handleDoctorChange(e.target.value)}
-              aria-label="Filter by Doctor"
-            >
-              <option value="">All Doctors</option>
-              {doctors.map((doc) => (
-                <option key={doc._id} value={doc._id}>
-                  {doc.name || 'Unnamed Doctor'}
-                  {doc.specialization ? ` (${doc.specialization})` : ''}
-                  {doc.clientId ? ` — ${doc.clientId}` : ''}
-                </option>
-              ))}
-            </select>
-          </div>
-
-          <div className="search-box">
-            <input
-              type="text"
-              className="input"
-              placeholder="Search by patient name, phone, PID, doctor, date, or client ID..."
-              value={searchQuery}
-              onChange={(e) => setSearchQuery(e.target.value)}
-            />
-          </div>
-
-          <div className="filter-group">
-            <select
-              className="select"
-              value={paymentFilter}
-              onChange={(e) => setPaymentFilter(e.target.value)}
-              aria-label="Filter by payment status"
-            >
-              <option value="all">All Payments ({bookings.length})</option>
-              <option value="paid">
-                Paid ({bookings.filter((b) => (b.paymentStatus || '').toLowerCase() === 'paid').length})
-              </option>
-              <option value="pending">
-                Pending ({bookings.filter((b) => (b.paymentStatus || 'pending').toLowerCase() === 'pending').length})
-              </option>
-              <option value="partial">
-                Partial ({bookings.filter((b) => (b.paymentStatus || '').toLowerCase() === 'partial').length})
-              </option>
-            </select>
-          </div>
-        </div>
-
+      {/* Table Card */}
+      <div className="clients-table-card">
         {loading ? (
           <div className="empty-state">Loading appointment bookings...</div>
         ) : filteredBookings.length === 0 ? (
@@ -454,14 +595,14 @@ function Bookings() {
               <thead>
                 <tr>
                   <th>PID</th>
-                  <th>Patient</th>
-                  <th>Doctor</th>
-                  <th>Client ID</th>
-                  <th>Appointment</th>
-                  <th>Type</th>
-                  <th>Amount</th>
-                  <th>Payment</th>
-                  <th>Action</th>
+                  <th>PATIENT</th>
+                  <th>DOCTOR</th>
+                  <th>CLIENT ID</th>
+                  <th>APPOINTMENT</th>
+                  <th>TYPE</th>
+                  <th>AMOUNT</th>
+                  <th>PAYMENT</th>
+                  <th>ACTION</th>
                 </tr>
               </thead>
               <tbody>
@@ -476,10 +617,19 @@ function Bookings() {
                       className="clickable-row"
                       onClick={() => setSelectedBooking(booking)}
                     >
-                      <td className="mono">{booking.customPID || '—'}</td>
+                      <td className="mono" style={{ fontWeight: 600, color: '#26204a' }}>
+                        {booking.customPID || '—'}
+                      </td>
                       <td>
-                        <div className="primary-cell">{booking.patientName || '—'}</div>
-                        <div className="secondary-cell">{booking.patientPhone || '—'}</div>
+                        <div className="client-name-cell">
+                          <span className="client-avatar" aria-hidden="true">
+                            {getInitial(booking.patientName)}
+                          </span>
+                          <div>
+                            <div className="primary-cell">{booking.patientName || '—'}</div>
+                            <div className="secondary-cell">{booking.patientPhone || '—'}</div>
+                          </div>
+                        </div>
                       </td>
                       <td>
                         <div className="primary-cell">{doctorName}</div>
@@ -492,9 +642,13 @@ function Bookings() {
                           {slot.slotTime || booking.slotTime || '—'}
                         </div>
                       </td>
-                      <td>{booking.isOP ? 'Walk-In (OP)' : booking.bookingType || 'Online'}</td>
                       <td>
-                        <div className="primary-cell">
+                        <span className="clients-pill blue">
+                          {booking.isOP ? 'Walk-In (OP)' : booking.bookingType || 'Online'}
+                        </span>
+                      </td>
+                      <td>
+                        <div className="primary-cell" style={{ fontWeight: 600, color: '#26204a' }}>
                           {formatCurrency(booking.finalPayable ?? booking.totalAmount)}
                         </div>
                         <div className="secondary-cell">
@@ -502,22 +656,15 @@ function Bookings() {
                         </div>
                       </td>
                       <td>
-                        <span
-                          className={`badge ${
-                            payStatus === 'paid'
-                              ? 'badge-payment-paid'
-                              : payStatus === 'partial'
-                              ? 'badge-payment-pending'
-                              : 'badge-payment-failed'
-                          }`}
-                        >
+                        <span className={`clients-pill ${getPaymentPillClass(payStatus)}`}>
+                          <span className="clients-pill-dot" />
                           {booking.paymentStatus || 'pending'}
                         </span>
                       </td>
                       <td>
                         <button
                           type="button"
-                          className="btn btn-sm btn-secondary"
+                          className="clients-details-btn"
                           onClick={(e) => {
                             e.stopPropagation();
                             setSelectedBooking(booking);
@@ -531,6 +678,22 @@ function Bookings() {
                 })}
               </tbody>
             </table>
+          </div>
+        )}
+        {!loading && filteredBookings.length > 0 && (
+          <div className="clients-table-footer">
+            <span>
+              Showing <strong>{filteredBookings.length}</strong> of <strong>{bookings.length}</strong> bookings
+            </span>
+            {hasActiveFilters && (
+              <button
+                type="button"
+                className="clients-icon-btn"
+                onClick={handleClearFilters}
+              >
+                Reset all filters
+              </button>
+            )}
           </div>
         )}
       </div>

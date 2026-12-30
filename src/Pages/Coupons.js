@@ -21,6 +21,19 @@ function formatCurrency(value) {
   return `₹${Math.round(num).toLocaleString('en-IN')}`;
 }
 
+function getInitial(name, fallback = 'C') {
+  const cleaned = typeof name === 'string' ? name.trim() : '';
+  return cleaned ? cleaned.charAt(0).toUpperCase() : fallback;
+}
+
+function escapeCsvCell(value) {
+  const str = value == null ? '' : String(value);
+  if (str.includes('"') || str.includes(',') || str.includes('\n')) {
+    return `"${str.replace(/"/g, '""')}"`;
+  }
+  return str;
+}
+
 function Coupons() {
   const [coupons, setCoupons] = useState([]);
   const [orders, setOrders] = useState([]);
@@ -30,6 +43,7 @@ function Coupons() {
 
   const [searchQuery, setSearchQuery] = useState('');
   const [selectedCouponCode, setSelectedCouponCode] = useState('all');
+  const [statusFilter, setStatusFilter] = useState('all');
 
   // Create / Edit Coupon Modal
   const [couponModalOpen, setCouponModalOpen] = useState(false);
@@ -113,15 +127,25 @@ function Coupons() {
     [couponOrders]
   );
 
+  const activeCouponsCount = useMemo(
+    () => coupons.filter((c) => c.isActive !== false).length,
+    [coupons]
+  );
+  const inactiveCouponsCount = coupons.length - activeCouponsCount;
+
   const filteredCoupons = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
-    if (!q) return coupons;
-    return coupons.filter(
-      (c) =>
+    return coupons.filter((c) => {
+      const isActive = c.isActive !== false;
+      if (statusFilter === 'active' && !isActive) return false;
+      if (statusFilter === 'inactive' && isActive) return false;
+      if (!q) return true;
+      return (
         (c.code || '').toLowerCase().includes(q) ||
         (c.label || '').toLowerCase().includes(q)
-    );
-  }, [coupons, searchQuery]);
+      );
+    });
+  }, [coupons, searchQuery, statusFilter]);
 
   const filteredUsedOrders = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
@@ -232,26 +256,156 @@ function Coupons() {
     return ordersByCouponCode.get(String(inspectCoupon.code).toUpperCase()) || [];
   }, [inspectCoupon, ordersByCouponCode]);
 
+  const hasActiveFilters =
+    searchQuery.trim() !== '' ||
+    selectedCouponCode !== 'all' ||
+    statusFilter !== 'all';
+
+  const handleResetFilters = () => {
+    setSearchQuery('');
+    setSelectedCouponCode('all');
+    setStatusFilter('all');
+  };
+
+  const handleExportCsv = () => {
+    if (filteredUsedOrders.length === 0) return;
+    const headers = [
+      'Coupon Code',
+      'Customer Name',
+      'Clinic Name',
+      'Client ID',
+      'Mobile',
+      'Email',
+      'City',
+      'Plan',
+      'Duration (Months)',
+      'Order #',
+      'Discount Saved',
+      'Total Paid',
+      'Payment Status',
+      'Used At',
+    ];
+    const rows = filteredUsedOrders.map((o) => [
+      o.pricing?.couponCode || '',
+      o.customerName || '',
+      o.clinicName || '',
+      o.clientId || '',
+      o.mobile || '',
+      o.email || '',
+      o.city || '',
+      o.planName || o.planId || '',
+      o.periodMonths ?? '',
+      o.orderNumber || '',
+      o.pricing?.couponDiscount ?? 0,
+      o.pricing?.totalAmount ?? 0,
+      o.paymentStatus || 'pending',
+      o.createdAt ? new Date(o.createdAt).toISOString() : '',
+    ]);
+    const csvContent = [headers, ...rows]
+      .map((row) => row.map(escapeCsvCell).join(','))
+      .join('\n');
+
+    const blob = new Blob([csvContent], { type: 'text/csv;charset=utf-8;' });
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement('a');
+    link.href = url;
+    link.setAttribute('download', `coupon-usage-${new Date().toISOString().slice(0, 10)}.csv`);
+    document.body.appendChild(link);
+    link.click();
+    document.body.removeChild(link);
+    URL.revokeObjectURL(url);
+  };
+
   return (
     <div className="page-container">
-      <div className="page-header">
-        <div>
-          <h1 className="page-title">Coupons & Usage</h1>
-          <p className="page-subtitle">
-            Manage discount coupons and view clients who redeemed them
-          </p>
-        </div>
-        <div className="header-actions">
-          <button type="button" className="btn btn-primary" onClick={openCreateModal}>
-            + Add Coupon
-          </button>
+      {/* Top Bar: Title Left + Compact Filters & Actions Right */}
+      <div className="clients-topbar">
+        <h1 className="clients-title">
+          Coupons &amp; <span className="clients-title-accent">Usage</span>
+        </h1>
+
+        <div className="clients-toolbar-controls">
+          <div className="clients-search-wrap">
+            <span className="clients-search-icon" aria-hidden="true">
+              <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+                <circle cx="11" cy="11" r="8" />
+                <line x1="21" y1="21" x2="16.65" y2="16.65" />
+              </svg>
+            </span>
+            <input
+              type="text"
+              className="clients-control-input"
+              placeholder="Search..."
+              value={searchQuery}
+              onChange={(e) => setSearchQuery(e.target.value)}
+            />
+          </div>
+
+          <select
+            className="clients-control-select"
+            value={statusFilter}
+            onChange={(e) => setStatusFilter(e.target.value)}
+            aria-label="Filter coupons by status"
+          >
+            <option value="all">Status: All ({coupons.length})</option>
+            <option value="active">Active ({activeCouponsCount})</option>
+            <option value="inactive">Inactive ({inactiveCouponsCount})</option>
+          </select>
+
+          <select
+            className="clients-control-select"
+            value={selectedCouponCode}
+            onChange={(e) => setSelectedCouponCode(e.target.value)}
+            aria-label="Filter client usage by coupon code"
+          >
+            <option value="all">Code: All</option>
+            {coupons.map((c) => (
+              <option key={c._id || c.code} value={String(c.code).toUpperCase()}>
+                {c.code}
+              </option>
+            ))}
+          </select>
+
+          {hasActiveFilters && (
+            <button
+              type="button"
+              className="clients-icon-btn"
+              onClick={handleResetFilters}
+            >
+              Clear
+            </button>
+          )}
+
           <button
             type="button"
-            className="btn btn-secondary"
+            className="clients-icon-btn"
+            onClick={openCreateModal}
+            style={{ borderColor: '#d5cef0', color: '#26204a', background: '#f3f1fb', fontWeight: 600 }}
+          >
+            + Add Coupon
+          </button>
+
+          <button
+            type="button"
+            className="clients-icon-btn"
             onClick={fetchData}
             disabled={loading}
           >
             {loading ? 'Refreshing...' : 'Refresh'}
+          </button>
+
+          <button
+            type="button"
+            className="clients-export-btn"
+            onClick={handleExportCsv}
+            disabled={loading || filteredUsedOrders.length === 0}
+          >
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+              <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4" />
+              <polyline points="7 10 12 15 17 10" />
+              <line x1="12" y1="15" x2="12" y2="3" />
+            </svg>
+            Export
           </button>
         </div>
       </div>
@@ -267,49 +421,81 @@ function Coupons() {
 
       {bannerMessage && <div className="info-banner">{bannerMessage}</div>}
 
-      <div className="stats-grid">
-        <div className="stat-card">
-          <div className="stat-label">Total Coupons</div>
-          <div className="stat-value">{loading ? '—' : coupons.length}</div>
-          <div className="stat-meta">Configured discount codes</div>
-        </div>
-        <div className="stat-card">
-          <div className="stat-label">Active Coupons</div>
-          <div className="stat-value text-success">
-            {loading ? '—' : coupons.filter((c) => c.isActive !== false).length}
+      {/* 4 KPI Stats Cards */}
+      <div className="clients-kpi-grid">
+        <div
+          className={`clients-kpi-card${statusFilter === 'all' ? ' is-active' : ''}`}
+          onClick={() => setStatusFilter('all')}
+          title="Show all coupons"
+        >
+          <div className="clients-kpi-top">
+            <span className="clients-kpi-label">TOTAL COUPONS</span>
+            <span className="clients-kpi-badge blue" aria-hidden="true">
+              <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+                <path d="M20.59 13.41l-7.17 7.17a2 2 0 0 1-2.83 0L2 12V2h10l8.59 8.59a2 2 0 0 1 0 2.82z" />
+                <line x1="7" y1="7" x2="7.01" y2="7" />
+              </svg>
+            </span>
           </div>
-          <div className="stat-meta">Available for checkout</div>
+          <div className="clients-kpi-value">{loading ? '—' : coupons.length}</div>
+          <div className="clients-kpi-sub">configured discount codes</div>
         </div>
-        <div className="stat-card">
-          <div className="stat-label">Total Redemptions</div>
-          <div className="stat-value text-info">{loading ? '—' : couponOrders.length}</div>
-          <div className="stat-meta">Orders with coupon applied</div>
+
+        <div
+          className={`clients-kpi-card${statusFilter === 'active' ? ' is-active' : ''}`}
+          onClick={() => setStatusFilter((prev) => (prev === 'active' ? 'all' : 'active'))}
+          title="Filter by active coupons"
+        >
+          <div className="clients-kpi-top">
+            <span className="clients-kpi-label">ACTIVE COUPONS</span>
+            <span className="clients-kpi-badge green" aria-hidden="true">
+              <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+                <path d="M22 11.08V12a10 10 0 1 1-5.93-9.14" />
+                <polyline points="22 4 12 14.01 9 11.01" />
+              </svg>
+            </span>
+          </div>
+          <div className="clients-kpi-value">{loading ? '—' : activeCouponsCount}</div>
+          <div className="clients-kpi-sub">available for checkout</div>
         </div>
-        <div className="stat-card">
-          <div className="stat-label">Total Discount Given</div>
-          <div className="stat-value text-warning">
+
+        <div className="clients-kpi-card">
+          <div className="clients-kpi-top">
+            <span className="clients-kpi-label">TOTAL REDEMPTIONS</span>
+            <span className="clients-kpi-badge indigo" aria-hidden="true">
+              <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+                <path d="M17 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2" />
+                <circle cx="9" cy="7" r="4" />
+                <path d="M23 21v-2a4 4 0 0 0-3-3.87" />
+                <path d="M16 3.13a4 4 0 0 1 0 7.75" />
+              </svg>
+            </span>
+          </div>
+          <div className="clients-kpi-value">{loading ? '—' : couponOrders.length}</div>
+          <div className="clients-kpi-sub">orders with coupon applied</div>
+        </div>
+
+        <div className="clients-kpi-card">
+          <div className="clients-kpi-top">
+            <span className="clients-kpi-label">TOTAL DISCOUNT GIVEN</span>
+            <span className="clients-kpi-badge amber" aria-hidden="true">
+              <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+                <line x1="12" y1="1" x2="12" y2="23" />
+                <path d="M17 5H9.5a3.5 3.5 0 0 0 0 7h5a3.5 3.5 0 0 1 0 7H6" />
+              </svg>
+            </span>
+          </div>
+          <div className="clients-kpi-value">
             {loading ? '—' : formatCurrency(totalDiscountGiven)}
           </div>
-          <div className="stat-meta">Savings claimed by clients</div>
+          <div className="clients-kpi-sub">savings claimed by clients</div>
         </div>
       </div>
 
       {/* Coupons Table */}
-      <div className="card">
+      <div className="clients-table-card">
         <div className="card-header">
           <h2 className="card-title">Coupons ({filteredCoupons.length})</h2>
-        </div>
-
-        <div className="toolbar">
-          <div className="search-box">
-            <input
-              type="text"
-              className="input"
-              placeholder="Search coupons or client usage by code, label, customer, clinic, or client ID..."
-              value={searchQuery}
-              onChange={(e) => setSearchQuery(e.target.value)}
-            />
-          </div>
         </div>
 
         {loading ? (
@@ -321,14 +507,14 @@ function Coupons() {
             <table className="data-table">
               <thead>
                 <tr>
-                  <th>Code</th>
-                  <th>Label</th>
-                  <th>Discount</th>
-                  <th>Min / Max</th>
-                  <th>Used Count</th>
-                  <th>Expires At</th>
-                  <th>Status</th>
-                  <th>Action</th>
+                  <th>CODE</th>
+                  <th>LABEL</th>
+                  <th>DISCOUNT</th>
+                  <th>MIN / MAX</th>
+                  <th>USED COUNT</th>
+                  <th>EXPIRES AT</th>
+                  <th>STATUS</th>
+                  <th>ACTION</th>
                 </tr>
               </thead>
               <tbody>
@@ -339,12 +525,15 @@ function Coupons() {
                     coupon.type === 'percent'
                       ? `${coupon.value}% OFF`
                       : `${formatCurrency(coupon.value)} OFF`;
+                  const isActive = coupon.isActive !== false;
                   return (
                     <tr key={coupon._id || coupon.code}>
-                      <td className="mono primary-cell">{coupon.code}</td>
+                      <td className="mono primary-cell" style={{ color: '#26204a' }}>
+                        {coupon.code}
+                      </td>
                       <td>{coupon.label || '—'}</td>
                       <td>
-                        <span className="badge badge-approved">{discountText}</span>
+                        <span className="clients-pill blue">{discountText}</span>
                       </td>
                       <td>
                         <div className="primary-cell">
@@ -370,26 +559,24 @@ function Coupons() {
                         {coupon.expiresAt ? formatDate(coupon.expiresAt) : 'No expiry'}
                       </td>
                       <td>
-                        <span
-                          className={`badge ${
-                            coupon.isActive !== false ? 'badge-approved' : 'badge-rejected'
-                          }`}
-                        >
-                          {coupon.isActive !== false ? 'Active' : 'Inactive'}
+                        <span className={`clients-pill ${isActive ? 'green' : 'red'}`}>
+                          <span className="clients-pill-dot" />
+                          {isActive ? 'Active' : 'Inactive'}
                         </span>
                       </td>
                       <td>
                         <div className="status-actions">
                           <button
                             type="button"
-                            className="btn btn-sm btn-primary"
+                            className="clients-pill blue"
+                            style={{ border: 'none', cursor: 'pointer' }}
                             onClick={() => setInspectCoupon(coupon)}
                           >
                             Used Clients ({matchedOrders.length})
                           </button>
                           <button
                             type="button"
-                            className="btn btn-sm btn-secondary"
+                            className="clients-details-btn"
                             onClick={() => openEditModal(coupon)}
                           >
                             Edit
@@ -406,26 +593,11 @@ function Coupons() {
       </div>
 
       {/* Coupons Used Client Details Table */}
-      <div className="card">
+      <div className="clients-table-card">
         <div className="card-header">
           <h2 className="card-title">
             Coupon Used Client Details ({filteredUsedOrders.length})
           </h2>
-          <div className="filter-group" style={{ minWidth: '200px' }}>
-            <select
-              className="select"
-              value={selectedCouponCode}
-              onChange={(e) => setSelectedCouponCode(e.target.value)}
-              aria-label="Filter client usage by coupon code"
-            >
-              <option value="all">All Coupon Codes</option>
-              {coupons.map((c) => (
-                <option key={c._id || c.code} value={String(c.code).toUpperCase()}>
-                  {c.code}
-                </option>
-              ))}
-            </select>
-          </div>
         </div>
 
         {loading ? (
@@ -437,27 +609,34 @@ function Coupons() {
             <table className="data-table">
               <thead>
                 <tr>
-                  <th>Coupon Code</th>
-                  <th>Client / Customer</th>
-                  <th>Client ID</th>
-                  <th>Contact</th>
-                  <th>Plan & Duration</th>
-                  <th>Discount Saved</th>
-                  <th>Total Paid</th>
-                  <th>Used At</th>
+                  <th>COUPON CODE</th>
+                  <th>CLIENT / CUSTOMER</th>
+                  <th>CLIENT ID</th>
+                  <th>CONTACT</th>
+                  <th>PLAN &amp; DURATION</th>
+                  <th>DISCOUNT SAVED</th>
+                  <th>TOTAL PAID</th>
+                  <th>USED AT</th>
                 </tr>
               </thead>
               <tbody>
                 {filteredUsedOrders.map((order) => (
                   <tr key={order._id}>
                     <td className="mono">
-                      <span className="badge badge-approved">
+                      <span className="clients-pill green">
                         {order.pricing?.couponCode}
                       </span>
                     </td>
                     <td>
-                      <div className="primary-cell">{order.customerName || '—'}</div>
-                      <div className="secondary-cell">{order.clinicName || '—'}</div>
+                      <div className="client-name-cell">
+                        <span className="client-avatar" aria-hidden="true">
+                          {getInitial(order.customerName || order.clinicName)}
+                        </span>
+                        <div>
+                          <div className="primary-cell">{order.customerName || '—'}</div>
+                          <div className="secondary-cell">{order.clinicName || '—'}</div>
+                        </div>
+                      </div>
                     </td>
                     <td className="mono">{order.clientId || '—'}</td>
                     <td>
@@ -488,6 +667,22 @@ function Coupons() {
                 ))}
               </tbody>
             </table>
+          </div>
+        )}
+        {!loading && filteredUsedOrders.length > 0 && (
+          <div className="clients-table-footer">
+            <span>
+              Showing <strong>{filteredUsedOrders.length}</strong> of <strong>{couponOrders.length}</strong> redemptions
+            </span>
+            {hasActiveFilters && (
+              <button
+                type="button"
+                className="clients-icon-btn"
+                onClick={handleResetFilters}
+              >
+                Reset all filters
+              </button>
+            )}
           </div>
         )}
       </div>

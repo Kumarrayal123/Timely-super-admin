@@ -9,16 +9,18 @@ import Bookings from './Pages/Bookings';
 import Plans from './Pages/Plans';
 import Subscription from './Pages/Subscription';
 import Coupons from './Pages/Coupons';
+import ProfileHighlighter from './Pages/ProfileHighlighter';
 import './App.css';
 
 function App() {
-  const [sidebarOpen, setSidebarOpen] = useState(true);
+  const [sidebarOpen, setSidebarOpen] = useState(false);
 
   return (
     <BrowserRouter>
       <div className="app-shell">
         <Sidebar
           isOpen={sidebarOpen}
+          onOpen={() => setSidebarOpen(true)}
           onToggle={() => setSidebarOpen((prev) => !prev)}
           onClose={() => setSidebarOpen(false)}
         />
@@ -47,6 +49,7 @@ function App() {
               <Route path="/plans" element={<Plans />} />
               <Route path="/subscription" element={<Subscription />} />
               <Route path="/coupons" element={<Coupons />} />
+              <Route path="/profile-highlighter" element={<ProfileHighlighter />} />
               <Route path="*" element={<Navigate to="/dashboard" replace />} />
             </Routes>
           </main>
